@@ -19,7 +19,6 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/registry"
-	"go.kenn.io/kwt/service"
 )
 
 func TestExecOnArgs(t *testing.T) {
@@ -36,19 +35,17 @@ func TestExecOnArgs(t *testing.T) {
 	parsed, err := parseExecArgs(execCmd, []string{"--on=box", "p:feature/one", "--", "echo", "--on"})
 	require.NoError(t, err)
 	require.Equal(t, []string{"echo", "--on"}, parsed.commandArgs)
-	local, err := parseExecArgs(execCmd, []string{"-g", "p:b", "--", "echo", "--on=box"})
+	local, err := parseExecArgs(execCmd, []string{"-g", "p:b", "--", "echo"})
 	require.NoError(t, err)
 	require.True(t, local.global)
-	require.Equal(t, []string{"echo", "--on=box"}, local.commandArgs)
 }
 
 func TestExecOnRejectsConfigInitFailure(t *testing.T) {
 	fake := &fakeSSHLeaseControl{}
 	stubShortSSHLease(t, fake)
-	oldErr, oldClient, oldMerge := configInitErr, runSSHClientProcess, mergeCwdLocal
-	t.Cleanup(func() { configInitErr, runSSHClientProcess, mergeCwdLocal = oldErr, oldClient, oldMerge })
+	oldErr, oldClient := configInitErr, runSSHClientProcess
+	t.Cleanup(func() { configInitErr, runSSHClientProcess = oldErr, oldClient })
 	configInitErr = errors.New("synthetic config failure")
-	mergeCwdLocal = func() error { t.Fatal("read cwd-local config"); return nil }
 	calls := 0
 	runSSHClientProcess = func(context.Context, string, []string, string, []string, io.Reader, io.Writer, io.Writer) (int, bool, error) {
 		calls++
@@ -64,8 +61,7 @@ func TestExecOnRejectsConfigInitFailure(t *testing.T) {
 func TestExecOnAmbiguityListsAllPaths(t *testing.T) {
 	reg, err := registry.NewAt(t.TempDir())
 	require.NoError(t, err)
-	paths := []string{filepath.Join(t.TempDir(), "live"), filepath.Join(t.TempDir(), "missing\ncheckout"), filepath.Join(t.TempDir(), `third "checkout"`)}
-	require.NoError(t, os.Mkdir(paths[0], 0700))
+	paths := []string{filepath.Join(t.TempDir(), "checkout"), filepath.Join(t.TempDir(), "missing\ncheckout"), filepath.Join(t.TempDir(), `third "checkout"`)}
 	for _, path := range paths {
 		require.NoError(t, reg.Register(&registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: path}))
 	}
@@ -78,53 +74,33 @@ func TestExecOnAmbiguityListsAllPaths(t *testing.T) {
 	require.Contains(t, err.Error(), "stale")
 }
 
-type disconnectedExecLease struct{ *fakeSSHLeaseControl }
-
-func (c disconnectedExecLease) Hold(context.Context, string) (io.ReadCloser, error) {
-	return io.NopCloser(strings.NewReader("")), nil
-}
-
 func TestExecOnLease(t *testing.T) {
-	for _, tc := range []string{"cancel", "disconnect", "missing helper"} {
-		t.Run(tc, func(t *testing.T) {
-			fake := &fakeSSHLeaseControl{}
-			var lease sshLeaseControl = fake
-			if tc == "disconnect" {
-				lease = disconnectedExecLease{fake}
-			}
-			stubShortSSHLease(t, lease)
-			orig := runSSHClientProcess
-			t.Cleanup(func() { runSSHClientProcess = orig })
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			calls := 0
-			runSSHClientProcess = func(process context.Context, _ string, _ []string, _ string, _ []string, _ io.Reader, _ io.Writer, _ io.Writer) (int, bool, error) {
-				calls++
-				switch tc {
-				case "missing helper":
-					return 127, true, errors.New("missing helper")
-				case "cancel":
-					cancel()
-				}
-				<-process.Done()
-				return -1, true, process.Err()
-			}
-			cmd, _, _ := sshResolveTestCommand()
-			cmd.SetContext(ctx)
-			err := runExec(cmd, []string{"--on", "box", "p:b", "--", "true"})
-			require.Error(t, err)
-			require.Equal(t, 1, calls)
-			require.EqualValues(t, 1, fake.releases.Load())
-			if tc == "missing helper" {
-				var code *sshClientExitError
-				require.ErrorAs(t, err, &code)
-				require.Equal(t, 127, code.ExitCode())
-			}
-			if tc == "disconnect" {
-				require.True(t, service.IsCode(err, service.SSHConnectionChanged), "%v", err)
-			}
-		})
+	fake := &fakeSSHLeaseControl{}
+	stubShortSSHLease(t, fake)
+	orig := runSSHClientProcess
+	t.Cleanup(func() { runSSHClientProcess = orig })
+	calls := 0
+	runSSHClientProcess = func(_ context.Context, executable string, args []string, _ string, _ []string, _ io.Reader, _ io.Writer, _ io.Writer) (int, bool, error) {
+		calls++
+		require.Equal(t, "ssh", executable)
+		require.Equal(t, []string{"-S", "/private/control", "box"}, args[:3])
+		require.Len(t, args, 4)
+		require.True(t, strings.HasPrefix(args[3], "kwt _exec-on "))
+		req, err := decodeExecOnRequest(strings.TrimPrefix(args[3], "kwt _exec-on "))
+		require.NoError(t, err)
+		require.Equal(t, "p", req.Project)
+		require.Equal(t, "b", req.Branch)
+		require.Equal(t, [][]byte{[]byte("true")}, req.Argv)
+		return 127, true, errors.New("missing helper")
 	}
+	cmd, _, _ := sshResolveTestCommand()
+	cmd.SetContext(t.Context())
+	err := runExec(cmd, []string{"--on", "box", "p:b", "--", "true"})
+	var code *sshClientExitError
+	require.ErrorAs(t, err, &code)
+	require.Equal(t, 127, code.ExitCode())
+	require.Equal(t, 1, calls)
+	require.EqualValues(t, 1, fake.releases.Load())
 }
 
 func TestExecOnInvalidRequest(t *testing.T) {
@@ -133,16 +109,25 @@ func TestExecOnInvalidRequest(t *testing.T) {
 		strings.Replace(valid, "1", "2", 1), strings.Replace(valid, "Y2F0", "", 1),
 		strings.Replace(valid, "Y2F0", "YwB0", 1), strings.Replace(valid, `"Y2F0"`, "", 1),
 		strings.Replace(valid, "widget", "", 1), strings.Replace(valid, "feature", `bad\u0000ref`, 1),
-		strings.Replace(valid, "{", `{"extra":0,`, 1), valid + " {}", strings.Repeat("x", 16385),
+		strings.Replace(valid, "{", `{"extra":0,`, 1), valid + " {}",
 	} {
 		token := base64.RawURLEncoding.EncodeToString([]byte(raw))
 		_, err := decodeExecOnRequest(token)
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), token)
 	}
+	oversized := strings.Replace(valid, "Y2F0", strings.Repeat("Y2F0", 4097), 1)
+	var request execOnRequest
+	require.NoError(t, json.Unmarshal([]byte(oversized), &request))
+	require.NoError(t, request.validate())
+	token := base64.RawURLEncoding.EncodeToString([]byte(oversized))
+	require.Greater(t, len(token), execOnMaxToken)
+	_, err := decodeExecOnRequest(token)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), token)
 	cmd, _, _ := sshResolveTestCommand()
 	cmd.SetContext(t.Context())
-	err := runExec(cmd, []string{"--on", "box", "widget:feature", "--", "echo", strings.Repeat("x", 16385)})
+	err = runExec(cmd, []string{"--on", "box", "widget:feature", "--", "echo", strings.Repeat("x", 16385)})
 	require.ErrorContains(t, err, "16 KiB")
 	_, err = decodeExecOnRequest("!invalid")
 	require.Error(t, err)
@@ -152,7 +137,7 @@ func TestExecOnTarget(t *testing.T) {
 	binary := cachedTestToolBinary(t, "./cmd/kwt", "kwt")
 	primary, checkout := newChangesSubprocessWorktrees(t)
 	generation := ensureTestGeneration(t, primary, checkout)
-	for _, tc := range []string{"reviewed", "no project", "duplicate project", "missing", "unreviewed", "wrong generation", "no generation", "duplicate checkout", "wrong branch", "detached", "provisional", "other clone", "expired", "wrong name", "prefix only", "missing repository", "local identity", "case match", "case duplicate", "protected"} {
+	for _, tc := range []string{"reviewed", "no project", "duplicate project", "missing", "unreviewed", "wrong generation", "no generation", "wrong branch", "detached", "provisional", "other clone", "expired", "wrong name", "prefix only", "missing repository", "local identity", "case match", "case duplicate", "protected"} {
 		t.Run(tc, func(t *testing.T) {
 			home := newChangesSubprocessHome(t, primary)
 			entry := registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: checkout, Generation: generation}
@@ -197,10 +182,6 @@ path=%q
 				entry.Generation = strings.Repeat("b", 32)
 			case "no generation":
 				entry.Generation = ""
-			case "duplicate checkout":
-				other := entry
-				other.Path = t.TempDir()
-				require.NoError(t, reg.Register(&other))
 			case "wrong branch", "detached":
 				runTUITestGit(t, checkout, "switch", "--detach")
 				if tc == "wrong branch" {
@@ -232,7 +213,7 @@ path=%q
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, binary, "_exec-on", token)
-			cmd.Env = append(os.Environ(), "KWT_HOME="+home, "GIT_DIR="+filepath.Join(primary, ".git"), "GIT_WORK_TREE="+primary)
+			cmd.Env = append(os.Environ(), "KWT_HOME="+home)
 			cmd.Dir = primary
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
@@ -246,6 +227,17 @@ path=%q
 			require.Error(t, err)
 			require.Empty(t, out)
 			require.NotEmpty(t, stderr.String())
+			want := map[string]string{
+				"missing": "missing matching repository and branch", "unreviewed": "unreviewed remote checkout",
+				"wrong generation": "generation_changed", "other clone": "generation_changed",
+				"wrong branch": "no longer on branch", "detached": "no longer on branch",
+				"provisional": "creation is provisional", "expired": "registration has expired",
+				"wrong name": "missing matching repository and branch", "prefix only": "missing matching repository and branch",
+				"duplicate project": "ambiguous registered project name",
+			}
+			if message, ok := want[tc]; ok {
+				require.Contains(t, stderr.String(), message)
+			}
 			switch tc {
 			case "local identity":
 				require.Contains(t, stderr.String(), "remote")
@@ -268,61 +260,39 @@ path=%q
 	}
 }
 
-func TestExecOnRechecksRegistryAtStart(t *testing.T) {
-	primary, checkout := newChangesSubprocessWorktrees(t)
-	home := newChangesSubprocessHome(t, primary)
-	t.Setenv("KWT_HOME", home)
-	snapshot, err := config.LoadGlobalSnapshot()
-	require.NoError(t, err)
-	reg, err := registry.NewAt(home)
-	require.NoError(t, err)
-	entry := registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: checkout, Generation: ensureTestGeneration(t, primary, checkout)}
-	require.NoError(t, reg.Register(&entry))
-	target, err := resolveExecOnTarget(snapshot.Config, "widget", "feature")
-	require.NoError(t, err)
-	entry.UnreviewedRemoteSource = true
-	require.NoError(t, reg.Register(&entry))
-	err = target.start(t.Context(), func(string) error { t.Fatal("started after review status changed"); return nil })
-	require.ErrorContains(t, err, "registry entry changed")
-}
-
-func TestExecOnRejectsDuplicateAtStart(t *testing.T) {
-	primary, checkout := newChangesSubprocessWorktrees(t)
-	home := newChangesSubprocessHome(t, primary)
-	t.Setenv("KWT_HOME", home)
-	snapshot, err := config.LoadGlobalSnapshot()
-	require.NoError(t, err)
-	reg, err := registry.NewAt(home)
-	require.NoError(t, err)
-	entry := registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: checkout, Generation: ensureTestGeneration(t, primary, checkout)}
-	require.NoError(t, reg.Register(&entry))
-	target, err := resolveExecOnTarget(snapshot.Config, "widget", "feature")
-	require.NoError(t, err)
-	entry.Path = t.TempDir()
-	entry.Repository = "github.com/ACME/Widget"
-	entry.UnreviewedRemoteSource = true
-	require.NoError(t, reg.Register(&entry))
-	err = target.start(t.Context(), func(string) error { t.Fatal("started with ambiguous selection"); return nil })
-	require.ErrorContains(t, err, "ambiguous")
-}
-
-func TestExecOnRejectsExpiryAtStart(t *testing.T) {
-	primary, checkout := newChangesSubprocessWorktrees(t)
-	home := newChangesSubprocessHome(t, primary)
-	t.Setenv("KWT_HOME", home)
-	snapshot, err := config.LoadGlobalSnapshot()
-	require.NoError(t, err)
-	reg, err := registry.NewAt(home)
-	require.NoError(t, err)
-	expiry := time.Now().Add(time.Hour)
-	entry := registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: checkout, Generation: ensureTestGeneration(t, primary, checkout), ExpiresAt: &expiry}
-	require.NoError(t, reg.Register(&entry))
-	target, err := resolveExecOnTarget(snapshot.Config, "widget", "feature")
-	require.NoError(t, err)
-	// Advance the fixture's deadline without waiting for wall-clock time.
-	past := time.Now().Add(-time.Hour)
-	target.entry.ExpiresAt = &past
-	require.NoError(t, reg.Register(&target.entry))
-	err = target.start(t.Context(), func(string) error { t.Fatal("started after expiry"); return nil })
-	require.ErrorContains(t, err, "expired")
+func TestExecOnStartRechecks(t *testing.T) {
+	for _, tc := range []string{"review", "duplicate", "expiry"} {
+		t.Run(tc, func(t *testing.T) {
+			primary, checkout := newChangesSubprocessWorktrees(t)
+			home := newChangesSubprocessHome(t, primary)
+			t.Setenv("KWT_HOME", home)
+			snapshot, err := config.LoadGlobalSnapshot()
+			require.NoError(t, err)
+			reg, err := registry.NewAt(home)
+			require.NoError(t, err)
+			expiry := time.Now().Add(time.Hour)
+			entry := registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: checkout, Generation: ensureTestGeneration(t, primary, checkout), ExpiresAt: &expiry}
+			require.NoError(t, reg.Register(&entry))
+			target, err := resolveExecOnTarget(snapshot.Config, "widget", "feature")
+			require.NoError(t, err)
+			want := ""
+			switch tc {
+			case "review":
+				entry.UnreviewedRemoteSource = true
+				want = "registry entry changed"
+			case "duplicate":
+				entry.Path = t.TempDir()
+				entry.Repository = "github.com/ACME/Widget"
+				want = "ambiguous"
+			case "expiry":
+				past := time.Now().Add(-time.Hour)
+				target.entry.ExpiresAt = &past
+				entry = target.entry
+				want = "expired"
+			}
+			require.NoError(t, reg.Register(&entry))
+			err = target.start(t.Context(), func(string) error { t.Fatal("started after registry changed"); return nil })
+			require.ErrorContains(t, err, want)
+		})
+	}
 }

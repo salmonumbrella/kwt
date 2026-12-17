@@ -49,6 +49,9 @@ func TestExecOnPeer(t *testing.T) {
 			"GIT_DIR="+filepath.Join(primary, ".git"), "GIT_WORK_TREE="+primary)
 		peer.Stdin, peer.Stdout, peer.Stderr = stdin, stdout, stderr
 		err := peer.Run()
+		if peer.ProcessState == nil {
+			return -1, false, err
+		}
 		return peer.ProcessState.ExitCode(), peer.Process != nil, err
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
