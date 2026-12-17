@@ -409,7 +409,7 @@ func (c *Client) Read(ctx context.Context, address string, lines int) (*Read, er
 	})
 	if err != nil {
 		if IsKind(err, "not_found") {
-			return nil, fmt.Errorf("%w; output may have been removed by --auto-cleanup: %w", missingAddressError(address), err)
+			return nil, fmt.Errorf("no matching Core terminal at %q; use 'kwt herdr list --all' to find an exact address; output may have been removed by --auto-cleanup: %w", address, err)
 		}
 		return nil, fmt.Errorf("read Core terminal %s: %w", address, err)
 	}

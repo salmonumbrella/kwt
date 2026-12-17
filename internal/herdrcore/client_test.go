@@ -645,7 +645,7 @@ func TestReadMissingAddressHint(t *testing.T) {
 				fake.Fail(method, &RPCError{Kind: "not_found", Message: "gone"})
 			}
 			got, err := client.Read(t.Context(), "t7", 0)
-			if got != nil || !IsKind(err, "not_found") || !strings.Contains(err.Error(), "no matching Core terminal") || !strings.Contains(err.Error(), "--auto-cleanup") {
+			if got != nil || !IsKind(err, "not_found") || !strings.Contains(err.Error(), "no matching Core terminal") || !strings.Contains(err.Error(), "kwt herdr list --all") || !strings.Contains(err.Error(), "exact address") || strings.Contains(err.Error(), "--pattern") || !strings.Contains(err.Error(), "--auto-cleanup") {
 				t.Fatalf("read = %+v, %v", got, err)
 			}
 		})
@@ -689,17 +689,22 @@ func TestReadSafetyAndErrors(t *testing.T) {
 		})
 	}
 	fake := StartFakeCore(t)
-	fake.Add(Terminal{Address: "t7", Labels: map[string]string{labelManaged: "true"}})
+	fake.Add(Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true"}})
+	fake.Add(Terminal{Address: "t8", State: "finished", Labels: map[string]string{labelManaged: "true"}})
 	fake.SetRead("t7", Read{Text: "\x1b\rraw", How: "partial", Why: "missing", Complete: false})
+	fake.SetRead("t8", Read{Text: "unselected output", How: "screen", Complete: true})
 	client, _ := standaloneClient(t, fake)
 	for _, lines := range []int{0, 80} {
 		got, err := client.Read(t.Context(), "t7", lines)
-		if err != nil || got.Text != "\x1b\rraw" || got.How != "partial" || got.Why != "missing" || got.Complete {
+		if err != nil || got.Address != "t7" || got.Text != "\x1b\rraw" || got.How != "partial" || got.Why != "missing" || got.Complete {
 			t.Fatalf("read = %+v, %v", got, err)
 		}
 	}
 	if !slices.Equal(fake.ReadLines(), []int{0, 80}) {
 		t.Fatalf("lines = %v", fake.ReadLines())
+	}
+	if fake.Calls("terminal.read") != 2 {
+		t.Fatalf("read calls = %d, want 2", fake.Calls("terminal.read"))
 	}
 	before := fake.Calls("hello")
 	for _, arg := range []struct {
