@@ -46,6 +46,7 @@ type Terminal struct {
 	Directory string            `json:"cwd"`
 	State     string            `json:"state"`
 	Keep      bool              `json:"keep"`
+	RM        bool              `json:"rm"`
 	Reason    string            `json:"reason"`
 	CreatedMS int64             `json:"created_ms"`
 	ExitCode  *int              `json:"exit_code,omitempty"`
@@ -312,14 +313,26 @@ var coreAddress = regexp.MustCompile(`^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$`)
 // IsAddress reports whether a selector is a canonical local Core address.
 func IsAddress(selector string) bool { return coreAddress.MatchString(selector) }
 
-// MissingAddressError reports an exact address absent from a listing.
-type MissingAddressError struct{ Address string }
-
-func (e *MissingAddressError) Error() string {
-	return fmt.Sprintf("no matching Core terminal at %q; use --pattern to search labels and names", e.Address)
+func missingAddressError(address string) error {
+	return fmt.Errorf("no matching Core terminal at %q; use --pattern to search labels and names", address)
 }
 
-func missingAddressError(address string) error { return &MissingAddressError{Address: address} }
+// Get returns one exact kwt-managed terminal.
+func (c *Client) Get(ctx context.Context, address string) (*Terminal, error) {
+	if !IsAddress(address) {
+		return nil, fmt.Errorf("a local Core terminal address is required")
+	}
+	var terminal *Terminal
+	err := c.do(ctx, nil, func(s *session) error {
+		var err error
+		terminal, err = getManaged(ctx, s, address)
+		return err
+	})
+	if IsKind(err, "not_found") {
+		return nil, fmt.Errorf("no Core terminal at %q; run kwt herdr list --all: %w", address, err)
+	}
+	return terminal, err
+}
 
 // Resolve never falls back from a stale Core address to a label match.
 // With patternOnly, even an address searches just identifiers, contexts and names.

@@ -875,7 +875,9 @@ func TestStopInvalidKillReplies(t *testing.T) {
 		for _, action := range []string{"stop", "kill", "workspace"} {
 			t.Run(reply+"/"+action, func(t *testing.T) {
 				fake := StartFakeCore(t)
+				fake.mu.Lock()
 				fake.killReply = reply
+				fake.mu.Unlock()
 				terminal := fake.Add(Terminal{Address: "t7", Labels: map[string]string{labelManaged: "true", labelContext: ContextWorkspace, labelWorkspaceKey: (Workspace{Generation: testGeneration}).Key()}, CreatedMS: 123})
 				client, _ := standaloneClient(t, fake)
 				var err error
@@ -919,5 +921,26 @@ func TestStopRemoveCanceled(t *testing.T) {
 	}
 	if fake.Calls("terminal.kill") != 0 || fake.Calls("terminal.rm") != 0 {
 		t.Fatal("canceled mutation")
+	}
+}
+
+func TestGetManagedExact(t *testing.T) {
+	fake := StartFakeCore(t)
+	fake.Add(Terminal{Address: "t7", Labels: map[string]string{labelManaged: "true"}})
+	fake.Add(Terminal{Address: "t8"})
+	client, _ := standaloneClient(t, fake)
+	terminal, err := client.Get(t.Context(), "t7")
+	if err != nil || terminal.Address != "t7" || fake.Calls("terminal.list") != 0 {
+		t.Fatalf("get: %+v %v", terminal, err)
+	}
+	for _, tc := range []struct{ address, want string }{{"bad", "address"}, {"t9", "no Core terminal"}, {"t8", "not a kwt-managed"}} {
+		_, err := client.Get(t.Context(), tc.address)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("get %s: %v", tc.address, err)
+		}
+	}
+	fake.Fail("terminal.get", &RPCError{Kind: "failure", Message: "fixture failure"})
+	if _, err := client.Get(t.Context(), "t7"); err == nil || !strings.Contains(err.Error(), "fixture failure") {
+		t.Errorf("get failure: %v", err)
 	}
 }

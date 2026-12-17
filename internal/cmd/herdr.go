@@ -23,6 +23,7 @@ import (
 type herdrClient interface {
 	Run(context.Context, herdrcore.RunOptions) (*herdrcore.Terminal, error)
 	List(context.Context, bool, bool) ([]herdrcore.Terminal, error)
+	Get(context.Context, string) (*herdrcore.Terminal, error)
 	Watch(context.Context, bool, bool, func([]herdrcore.Terminal) error) error
 	Attach(context.Context, string) error
 	Read(context.Context, string, int) (*herdrcore.Read, error)
@@ -326,16 +327,8 @@ func newHerdrRecordCommand(client herdrClient, action string) *cobra.Command {
 			if !herdrcore.IsAddress(address) {
 				return fmt.Errorf("a local Core terminal address is required")
 			}
-			terminals, err := client.List(commandContext(cmd), true, false)
+			terminal, err := client.Get(commandContext(cmd), address)
 			if err != nil {
-				return err
-			}
-			terminal, err := herdrcore.Resolve(terminals, address, false)
-			if err != nil {
-				var missing *herdrcore.MissingAddressError
-				if errors.As(err, &missing) {
-					return fmt.Errorf("no Core terminal at %q; run kwt herdr list --all", address)
-				}
 				return err
 			}
 			question := "Stop this Core terminal?"
@@ -349,19 +342,24 @@ func newHerdrRecordCommand(client herdrClient, action string) *cobra.Command {
 				if err := client.Remove(commandContext(cmd), address); err != nil {
 					return err
 				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Removed Core terminal record: %s\n", address)
-				return nil
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Removed Core terminal record: %s\n", address)
+				return err
 			}
 			stopped, already, err := client.Stop(commandContext(cmd), address)
 			if err != nil {
 				return err
 			}
 			if already {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Core terminal %s already finished; nothing to stop\n", address)
-				return nil
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Core terminal %s already finished; nothing to stop\n", address)
+				return err
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Stopped Core terminal %s (%s: %s)\n", address, stopped.State, stopped.Reason)
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Records started with --auto-cleanup are removed when the program exits")
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Stopped Core terminal %s (%s: %s)\n", address, stopped.State, stopped.Reason); err != nil {
+				return err
+			}
+			if stopped.RM {
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), "Records started with --auto-cleanup are removed when the program exits")
+				return err
+			}
 			return nil
 		}),
 	}

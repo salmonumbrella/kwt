@@ -1780,8 +1780,8 @@ Requires the Herdr Core CLI, `hc`, on `PATH`; this is separate from the older
 `herdr` multiplexer. Commands operate on the current local Core session. By
 default, `list` shows only terminals carrying `kwt.managed=true`; pass
 `--include-unmanaged` to include personal local terminals started outside kwt.
-Remote terminals are always excluded. `read`, `attach`, `stop`, `rm`, `kill`, and `rename` never act on
-unmanaged terminals. kwt does not install Core or change its settings.
+Remote terminals are always excluded. `read`, `attach`, `stop`, `rm`, `kill`,
+and `rename` act only on kwt-managed terminals. kwt does not install Core or change its settings.
 
 ```sh
 kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach] [--auto-cleanup] "command"
