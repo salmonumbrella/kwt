@@ -682,6 +682,16 @@ kwt never sends the bundle to the sync hub. After a successful import, if fleet
 sync is enabled, kwt publishes the usual worktree metadata only; it does not
 publish the bundle path, patch content, or omitted untracked file names.
 
+## `kwt checkpoint`
+
+`kwt checkpoint save --label NAME` saves the net tracked edits against HEAD to a private local store. Staged and unstaged edits are flattened together into unstaged edits; the index, branch and working files remain untouched. Untracked files are omitted and counted in the output. Symlink and submodule edits are rejected. Use `--json` for machine-readable output.
+
+`kwt checkpoint list` lists checkpoints newest first, `kwt checkpoint show ID` checks whether the current checkout can use one (and also shows metadata outside a checkout), and `kwt checkpoint drop ID` deletes it. Times are file modification times, so copying a file can change its displayed time. An interrupted save can leave a `save-*.tmp` file in the store; it can be deleted by hand.
+
+Save runs its Git commands with a minimal environment, including the registration and status inspections before and after capture. A clean filter that needs another environment variable runs without it. `kwt changes` and other status callers retain their normal environment. This restriction is not a sandbox.
+
+A repository without a canonical origin uses its main repository path as its local identity. A checkpoint with that identity is accepted by a checkout whose main repository is at the same path. The path is the only evidence: moving or renaming the repository makes the check refuse it, while another repository at that path is accepted if it has the base commit and the patch applies. Checkout paths ending in whitespace are unsupported, as elsewhere in kwt.
+
 ## `kwt changes`
 
 ```sh

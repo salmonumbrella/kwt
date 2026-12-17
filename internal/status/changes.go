@@ -90,6 +90,10 @@ func runCollectChangesGit(
 	)
 }
 
+func runCaptureChangesGit(ctx context.Context, path string, _ []string) ([]byte, error) {
+	return git.NewCapture(ctx, path).RunBytesWithEnvironment(map[string]string{"GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"}, "status", "--porcelain=v2", "-z", "--untracked-files=all")
+}
+
 func collectChanges(
 	ctx context.Context,
 	path string,

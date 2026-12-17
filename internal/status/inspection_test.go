@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -1127,4 +1128,38 @@ func newInspectionTestWorktrees(t *testing.T) (string, string, string, string) {
 	linkedGeneration, err := openSharedWorktrees(t, gitpkg.New(primary)).EnsureIdentity(t.Context(), linked, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)
 	return primary, linked, primaryGeneration, linkedGeneration
+}
+
+func TestInspectionCaptureEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	repo := t.TempDir()
+	require.NoError(t, exec.CommandContext(t.Context(), realGit, "init", repo).Run())
+	bin := t.TempDir()
+	log := filepath.Join(t.TempDir(), "environment")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"${XDG_ACCESS_TOKEN-unset}\" >> %q\nexec %q \"$@\"\n", log, realGit)
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("XDG_ACCESS_TOKEN", "fixture-secret")
+	for _, capture := range []bool{false, true} {
+		svc := NewInspectionService(InspectionServiceOptions{CaptureEnvironment: capture}).(*inspectionService)
+		for _, operation := range []func(){
+			func() { _, _ = svc.collectChanges(t.Context(), repo, nil) },
+			func() { _, _ = svc.readGeneration(t.Context(), repo, nil) },
+		} {
+			require.NoError(t, os.WriteFile(log, nil, 0600))
+			operation()
+			data, err := os.ReadFile(log)
+			require.NoError(t, err)
+			require.NotEmpty(t, data)
+			if capture {
+				require.NotContains(t, string(data), "fixture-secret")
+			} else {
+				require.Contains(t, string(data), "fixture-secret")
+			}
+		}
+	}
 }
