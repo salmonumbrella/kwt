@@ -25,7 +25,7 @@ type CreateOptions struct {
 	// HandoffBase creates a new unreviewed branch at an already verified local commit.
 	HandoffBase                             string
 	NewBranch, RequireGeneration, SkipSetup bool
-	// Force permits an occupied destination in a preview, matching the CLI flag.
+	// Force records the CLI force flag; Git still requires an empty destination.
 	Force bool
 }
 
@@ -194,11 +194,15 @@ func primaryWorktreeBranch(ctx context.Context, repo *shared.Repository, executi
 }
 
 func reusableTrackingBranch(ctx context.Context, scope *shared.Scope, branch, source string) (bool, error) {
+	return inspectTrackingBranch(branch, source, func(args ...string) ([]byte, error) { return scope.RunGit(ctx, "", args...) })
+}
+
+func inspectTrackingBranch(branch, source string, run func(...string) ([]byte, error)) (bool, error) {
 	localRef := "refs/heads/" + branch
 	if !strings.HasPrefix(source, "refs/") {
 		source = "refs/remotes/" + source
 	}
-	output, err := scope.RunGit(ctx, "", "for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream)", "--", localRef, source)
+	output, err := run("for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream)", "--", localRef, source)
 	if err != nil {
 		return false, fmt.Errorf("inspect local tracking branch: %w", err)
 	}

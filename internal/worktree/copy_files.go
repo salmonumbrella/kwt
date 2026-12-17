@@ -13,6 +13,7 @@ import (
 
 // Copy outcome reasons describe how a rule affects a path.
 const (
+	CopyReasonSymlinkDestination     = "symlink_destination"
 	CopyReasonInvalidGlob            = "invalid_glob"
 	CopyReasonUnmatched              = "unmatched"
 	CopyReasonNewFile                = "new_file"
@@ -54,6 +55,10 @@ func planCopies(fs filesystem.FileSystemInterface, srcRoot string, patterns []st
 	}
 	seen := map[string]bool{}
 	for i, pattern := range patterns {
+		if !filepath.IsLocal(filepath.FromSlash(pattern)) {
+			decisions = append(decisions, CopyDecision{Rule: i + 1, Action: "blocked", Reason: CopyReasonEscapesRepository})
+			continue
+		}
 		matches, err := copyFileMatches(srcRoot, pattern)
 		if err != nil {
 			decisions = append(decisions, CopyDecision{Rule: i + 1, Action: "skip", Reason: CopyReasonInvalidGlob})
@@ -99,11 +104,13 @@ func planCopies(fs filesystem.FileSystemInterface, srcRoot string, patterns []st
 					continue
 				}
 				switch {
+				case mode == "120000":
+					d.Action, d.Reason = "blocked", CopyReasonSymlinkDestination
 				case mode == "160000":
 					d.Action, d.Reason = "blocked", CopyReasonSubmoduleDestination
 				case ancestor == name && mode == "040000":
 					d.Action, d.Reason = "blocked", CopyReasonDestinationIsDirectory
-				case ancestor != name && mode != "040000" && mode != "120000":
+				case ancestor != name && mode != "040000":
 					d.Action, d.Reason = "blocked", CopyReasonParentIsFile
 				case ancestor == name:
 					d.Reason = CopyReasonTrackedDestination
@@ -130,13 +137,17 @@ func writeCopies(srcRoot, dstRoot string, decisions []CopyDecision) []error {
 		}
 	}
 	if len(paths) > 0 {
-		errs = append(errs, copyFileMatchesInRoot(srcRoot, dstRoot, paths)...)
+		errs = append(errs, copyFileMatchesInRootPolicy(srcRoot, dstRoot, paths, true)...)
 	}
 	return errs
 }
 
 // copyFileMatchesInRoot confines source and destination access after planning.
 func copyFileMatchesInRoot(srcRoot, dstRoot string, matches []string) []error {
+	return copyFileMatchesInRootPolicy(srcRoot, dstRoot, matches, false)
+}
+
+func copyFileMatchesInRootPolicy(srcRoot, dstRoot string, matches []string, refuseLinks bool) []error {
 	root, err := os.OpenRoot(dstRoot)
 	if err != nil {
 		return []error{fmt.Errorf("open copy destination %q: %w", dstRoot, err)}
@@ -158,14 +169,23 @@ func copyFileMatchesInRoot(srcRoot, dstRoot string, matches []string) []error {
 		if info.IsDir() {
 			continue
 		}
-		if err := copyFileInRoot(source, root, srcPath, relPath); err != nil {
+		if err := copyFileInRoot(source, root, srcPath, relPath, refuseLinks); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errs
 }
 
-func copyFileInRoot(source, root *os.Root, srcPath, relPath string) error {
+func copyFileInRoot(source, root *os.Root, srcPath, relPath string, refuseLinks bool) error {
+	for part := relPath; part != "."; part = filepath.Dir(part) {
+		info, err := root.Lstat(part)
+		if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("inspect destination %q: %w", part, err)
+		}
+		if refuseLinks && err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("destination %q is a symlink", part)
+		}
+	}
 	if err := root.MkdirAll(filepath.Dir(relPath), 0755); err != nil {
 		return fmt.Errorf("create directory for %q: %w", relPath, err)
 	}

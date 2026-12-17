@@ -435,8 +435,8 @@ command to include its settings. `--explain-path` requires the preview, and
 `--take` and `--interactive` cannot be combined with it.
 
 Copy reasons are `new_file`, `tracked_destination`, `base_unknown`,
-`duplicate`, `invalid_glob`, `unmatched`,
-`parent_is_file`, `destination_is_directory`, `submodule_destination`, and
+`duplicate`, `invalid_glob`, `unmatched`, `escapes_repository`,
+`parent_is_file`, `destination_is_directory`, `symlink_destination`, `submodule_destination`, and
 `source_error`.
 Explanations may also say `no_rule`, `escapes_repository`, or `unreviewed`.
 `no_rule` means no rule matched an existing file in the source checkout; absent

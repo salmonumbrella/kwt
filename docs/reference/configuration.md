@@ -232,8 +232,8 @@ directories and submodules, and source reads and destination writes cannot escap
 their roots. A destination symlink introduced after planning can still be
 followed if it stays inside the checkout. Use
 [`kwt add --dry-run --json`](cli.md#kwt-add-and-kwt-branches) to inspect the
-copy and setup decisions first. The preview does not support `--take`, whose
-copies use the same destination policy.
+copy and setup decisions first. The preview does not support `--take`; its
+copies check aliases against the selected snapshot before writing.
 
 With `kwt add -b --take`, a `copy_files` match that overlaps a selected path
 and exists in the selected snapshot or HEAD stops creation. Ignored, untracked

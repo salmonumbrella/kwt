@@ -56,7 +56,7 @@ func TestPlanCopiesTrackedDestinations(t *testing.T) {
 			got[d.Path] = d.Reason
 		}
 	}
-	require.Equal(t, map[string]string{"plain": "new_file", "tracked": "tracked_destination", "link/item": "new_file", "parent/item": "parent_is_file", "dir": "destination_is_directory", "sub/item": "submodule_destination", "submodule": "submodule_destination"}, got)
+	require.Equal(t, map[string]string{"plain": "new_file", "tracked": "tracked_destination", "link/item": "symlink_destination", "parent/item": "parent_is_file", "dir": "destination_is_directory", "sub/item": "submodule_destination", "submodule": "submodule_destination"}, got)
 	require.Equal(t, "duplicate", decisions[len(decisions)-3].Reason)
 	require.Equal(t, "unmatched", decisions[len(decisions)-2].Reason)
 	require.Equal(t, "invalid_glob", decisions[len(decisions)-1].Reason)
@@ -237,15 +237,11 @@ func TestCopyTrackedInternalSymlinks(t *testing.T) {
 	require.NoError(t, os.Symlink("shared", filepath.Join(dst, "link")))
 	require.NoError(t, os.Symlink("shared/file", filepath.Join(dst, "file")))
 	d := planCopies(filesystem.NewStandardFileSystem(), src, []string{"link/item", "file"}, map[string]string{"link": "120000", "file": "120000"})
-	require.Equal(t, "copy", d[0].Action)
-	require.Equal(t, "tracked_destination", d[1].Reason)
-	require.Empty(t, writeCopies(src, dst, d))
-	data, err := os.ReadFile(filepath.Join(dst, "shared", "item"))
-	require.NoError(t, err)
-	require.Equal(t, "directory link", string(data))
-	data, err = os.ReadFile(filepath.Join(dst, "shared", "file"))
-	require.NoError(t, err)
-	require.Equal(t, "file link", string(data))
+	require.Equal(t, "blocked", d[0].Action)
+	require.Equal(t, "blocked", d[1].Action)
+	require.NotEmpty(t, writeCopies(src, dst, d))
+	require.NoFileExists(t, filepath.Join(dst, "shared", "item"))
+	require.NoFileExists(t, filepath.Join(dst, "shared", "file"))
 }
 
 func TestPreviewRejectsMissingLocalBranch(t *testing.T) {
@@ -277,4 +273,74 @@ func TestPreviewReportsUnsafeSetupSkips(t *testing.T) {
 			require.Contains(t, p.Skipped, PreviewSkip{"setup_commands", tc.reason})
 		})
 	}
+}
+
+func TestReviewCopyConstraints(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require privileges")
+	}
+	src, dst := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(src, "link"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "link", "item"), []byte("new"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "file"), []byte("new"), 0600))
+	require.NoError(t, os.Mkdir(filepath.Join(dst, "target"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dst, "target", "file"), []byte("old"), 0600))
+	require.NoError(t, os.Symlink("target", filepath.Join(dst, "link")))
+	require.NoError(t, os.Symlink("target/file", filepath.Join(dst, "file")))
+	d := planCopies(filesystem.NewStandardFileSystem(), src, []string{"link/item", "file"}, map[string]string{"link": "120000", "file": "120000"})
+	for _, decision := range d {
+		require.Equal(t, "blocked", decision.Action)
+	}
+	require.NotEmpty(t, writeCopies(src, dst, d))
+	require.NotEmpty(t, CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{"link/item", "file"}))
+	data, err := os.ReadFile(filepath.Join(dst, "target", "file"))
+	require.NoError(t, err)
+	require.Equal(t, "old", string(data))
+	require.NoFileExists(t, filepath.Join(dst, "target", "item"))
+}
+
+func TestReviewInvalidCopyPatterns(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	for _, pattern := range []string{"../secrets", "/tmp/*.env"} {
+		d := planCopies(filesystem.NewStandardFileSystem(), src, []string{pattern}, map[string]string{})
+		require.Equal(t, "blocked", d[0].Action)
+		require.Equal(t, CopyReasonEscapesRepository, d[0].Reason)
+		require.NotEmpty(t, CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{pattern}))
+	}
+}
+
+func TestReviewPreviewConstraints(t *testing.T) {
+	repo := NewTestRepository(t)
+	m := New(gitadapter.NewReadOnly(t.Context(), repo.Path), &models.Config{})
+	gitOutput(t, repo.Path, "branch", "feature")
+	gitOutput(t, repo.Path, "branch", "occupied")
+	gitOutput(t, repo.Path, "worktree", "add", filepath.Join(t.TempDir(), "other"), "occupied")
+	gitOutput(t, repo.Path, "update-ref", "refs/remotes/origin/topic", "HEAD")
+	gitOutput(t, repo.Path, "branch", "topic")
+	gitOutput(t, repo.Path, "remote", "add", "origin", "https://example.com/repo.git")
+	gitOutput(t, repo.Path, "branch", "--track", "diverged", "origin/topic")
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "change"), []byte("change"), 0600))
+	gitOutput(t, repo.Path, "add", "change")
+	gitOutput(t, repo.Path, "commit", "-m", "advance")
+	gitOutput(t, repo.Path, "update-ref", "refs/remotes/origin/topic", "HEAD")
+	for _, tc := range []struct {
+		name string
+		opts CreateOptions
+	}{
+		{"invalid", CreateOptions{Branch: "bad..name", NewBranch: true}},
+		{"ref conflict", CreateOptions{Branch: "feature/child", NewBranch: true}},
+		{"checked out", CreateOptions{Branch: "occupied"}},
+		{"different upstream", CreateOptions{Branch: "topic", Source: "origin/topic"}},
+		{"different commit", CreateOptions{Branch: "diverged", Source: "origin/topic"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.opts.Path = filepath.Join(t.TempDir(), "dst")
+			_, err := m.Preview(t.Context(), tc.opts, "")
+			require.Error(t, err)
+		})
+	}
+	dst := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dst, "occupied"), []byte("x"), 0600))
+	_, err := m.Preview(t.Context(), CreateOptions{Branch: "fresh", NewBranch: true, Path: dst, Force: true}, "")
+	require.Error(t, err)
 }

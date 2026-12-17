@@ -160,13 +160,7 @@ func TestAddPreviewDestinationValidation(t *testing.T) {
 				args = append(args, dst)
 			}
 			err := runAdd(addCmd, args)
-			if tc.force {
-				require.NoError(t, err)
-				require.NoError(t, json.Unmarshal(out.Bytes(), &plan))
-				require.Equal(t, dst, plan.Destination)
-			} else {
-				require.ErrorContains(t, err, "directory is not empty: "+dst)
-			}
+			require.ErrorContains(t, err, "directory is not empty: "+dst)
 			require.FileExists(t, marker)
 		})
 	}

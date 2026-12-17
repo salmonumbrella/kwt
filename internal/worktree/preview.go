@@ -93,10 +93,8 @@ func (m *Manager) Preview(ctx context.Context, opts CreateOptions, explain strin
 	if err != nil {
 		return p, err
 	}
-	if !opts.Force {
-		if err := m.ValidateWorktreePath(p.Destination); err != nil {
-			return p, err
-		}
+	if err := m.ValidateWorktreePath(p.Destination); err != nil {
+		return p, err
 	}
 	g, ok := m.git.(*git.Git)
 	if !ok {
@@ -105,6 +103,44 @@ func (m *Manager) Preview(ctx context.Context, opts CreateOptions, explain strin
 	root, err := g.GetMainRepositoryPath()
 	if err != nil {
 		return p, err
+	}
+	if _, err := g.RunCommand("check-ref-format", "refs/heads/"+opts.Branch); err != nil {
+		return p, fmt.Errorf("invalid branch name: %s", opts.Branch)
+	}
+	localRef := "refs/heads/" + opts.Branch
+	refs, err := g.RunCommand("for-each-ref", "--format=%(refname)", "refs/heads")
+	if err != nil {
+		return p, err
+	}
+	localExists := false
+	for _, ref := range strings.Split(strings.TrimSpace(refs), "\n") {
+		if ref == localRef {
+			localExists = true
+			continue
+		}
+		if strings.HasPrefix(ref, localRef+"/") || strings.HasPrefix(localRef, ref+"/") {
+			return p, fmt.Errorf("branch %s conflicts with %s", opts.Branch, ref)
+		}
+	}
+	if opts.Source != "" && localExists {
+		_, err = inspectTrackingBranch(opts.Branch, opts.Source, func(args ...string) ([]byte, error) {
+			out, e := g.RunCommand(args...)
+			return []byte(out), e
+		})
+		if err != nil {
+			return p, err
+		}
+	}
+	if localExists && (!opts.NewBranch || opts.Source != "") {
+		list, e := g.RunCommand("worktree", "list", "--porcelain", "-z")
+		if e != nil {
+			return p, e
+		}
+		for _, field := range strings.Split(list, "\x00") {
+			if field == "branch "+localRef {
+				return p, fmt.Errorf("branch %s is already checked out", opts.Branch)
+			}
+		}
 	}
 	if opts.NewBranch {
 		if opts.Source == "" {
