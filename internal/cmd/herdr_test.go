@@ -42,19 +42,22 @@ func (f *fakeHerdrClient) Read(_ context.Context, _ string, lines int) (*herdrco
 func TestHerdrRead(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
 	for _, tc := range []struct {
-		name         string
-		args         []string
-		result       *herdrcore.Read
-		failure      error
-		out, warning string
-		calls        int
+		name       string
+		args       []string
+		result     *herdrcore.Read
+		failure    error
+		out        string
+		wantStderr string
+		calls      int
+		wantLines  int
+		json       bool
 	}{
-		{"plain", []string{"read", "t7", "--lines", "80"}, &herdrcore.Read{Address: "t7", Text: "\x1b\rhi\n", How: "part\x1b", Why: "lost\r"}, nil, `\x1b\x0dhi` + "\n", `part\x1b`, 1},
-		{"no newline", []string{"read", "t7"}, &herdrcore.Read{Text: "failure", Complete: true}, nil, "failure\n", "", 1},
-		{"empty", []string{"read", "t7"}, &herdrcore.Read{Complete: true}, nil, "", "", 1},
-		{"partial without reason", []string{"read", "t7"}, &herdrcore.Read{How: "screen"}, nil, "", "Warning: partial terminal read (screen)\n", 1},
-		{"json", []string{"read", "t7", "--json"}, &herdrcore.Read{Address: "t7", Text: "\x1b\r", How: "screen", Complete: false, Why: "lost"}, nil, `{"address":"t7","text":"\u001b\r","how":"screen","complete":false,"why":"lost"}`, "lost", 1},
-		{"error", []string{"read", "t7"}, nil, errors.New("gone"), "", "", 1},
+		{name: "plain", args: []string{"read", "t7", "--lines", "80"}, result: &herdrcore.Read{Address: "t7", Text: "\x1b\rhi\n", How: "part\x1b", Why: "lost\r"}, out: `\x1b\x0dhi` + "\n", wantStderr: `Warning: partial terminal read (part\x1b): lost\x0d` + "\n", calls: 1, wantLines: 80},
+		{name: "no newline", args: []string{"read", "t7"}, result: &herdrcore.Read{Text: "failure", Complete: true}, out: "failure\n", calls: 1},
+		{name: "empty", args: []string{"read", "t7"}, result: &herdrcore.Read{Complete: true}, calls: 1},
+		{name: "partial without reason", args: []string{"read", "t7"}, result: &herdrcore.Read{How: "screen"}, wantStderr: "Warning: partial terminal read (screen)\n", calls: 1},
+		{name: "json", args: []string{"read", "t7", "--json"}, result: &herdrcore.Read{Address: "t7", Text: "\x1b\r", How: "screen", Complete: false, Why: "lost"}, out: `{"address":"t7","text":"\u001b\r","how":"screen","complete":false,"why":"lost"}`, wantStderr: "Warning: partial terminal read (screen): lost\n", calls: 1, json: true},
+		{name: "error", args: []string{"read", "t7"}, failure: errors.New("gone"), calls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeHerdrClient{readResult: tc.result, err: tc.failure}
@@ -68,23 +71,18 @@ func TestHerdrRead(t *testing.T) {
 			cmd.SetArgs(tc.args)
 			err := cmd.Execute()
 			if tc.failure != nil {
-				require.Error(t, err)
+				require.ErrorIs(t, err, tc.failure)
 			} else {
 				require.NoError(t, err)
 			}
 			assert.Equal(t, tc.calls, f.readCalls)
-			if tc.name == "json" {
+			assert.Equal(t, tc.wantLines, f.readLines)
+			if tc.json {
 				assert.JSONEq(t, tc.out, out.String())
 			} else {
 				assert.Equal(t, tc.out, out.String())
 			}
-			if tc.warning != "" {
-				assert.Contains(t, stderr.String(), tc.warning)
-			}
-			if tc.name == "plain" {
-				assert.Equal(t, 80, f.readLines)
-				assert.Contains(t, stderr.String(), `lost\x0d`)
-			}
+			assert.Equal(t, tc.wantStderr, stderr.String())
 		})
 	}
 }
