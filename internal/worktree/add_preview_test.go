@@ -56,7 +56,7 @@ func TestPlanCopiesTrackedDestinations(t *testing.T) {
 			got[d.Path] = d.Reason
 		}
 	}
-	require.Equal(t, map[string]string{"plain": "new_file", "tracked": "tracked_destination", "link/item": "symlink_destination", "parent/item": "parent_is_file", "dir": "destination_is_directory", "sub/item": "submodule_destination", "submodule": "submodule_destination"}, got)
+	require.Equal(t, map[string]string{"plain": "new_file", "tracked": "tracked_destination", "link/item": "new_file", "parent/item": "parent_is_file", "dir": "destination_is_directory", "sub/item": "submodule_destination", "submodule": "submodule_destination"}, got)
 	require.Equal(t, "duplicate", decisions[len(decisions)-3].Reason)
 	require.Equal(t, "unmatched", decisions[len(decisions)-2].Reason)
 	require.Equal(t, "invalid_glob", decisions[len(decisions)-1].Reason)
@@ -223,4 +223,58 @@ func TestTreeEntriesLarge(t *testing.T) {
 	entries, err := treeEntries(gitadapter.NewReadOnly(t.Context(), repo.Path), strings.TrimSpace(string(out)))
 	require.NoError(t, err)
 	require.Len(t, entries, 16000)
+}
+
+func TestCopyTrackedInternalSymlinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require privileges")
+	}
+	src, dst := t.TempDir(), t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(src, "link"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "link", "item"), []byte("directory link"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "file"), []byte("file link"), 0600))
+	require.NoError(t, os.MkdirAll(filepath.Join(dst, "shared"), 0755))
+	require.NoError(t, os.Symlink("shared", filepath.Join(dst, "link")))
+	require.NoError(t, os.Symlink("shared/file", filepath.Join(dst, "file")))
+	d := planCopies(filesystem.NewStandardFileSystem(), src, []string{"link/item", "file"}, map[string]string{"link": "120000", "file": "120000"})
+	require.Equal(t, "copy", d[0].Action)
+	require.Equal(t, "tracked_destination", d[1].Reason)
+	require.Empty(t, writeCopies(src, dst, d))
+	data, err := os.ReadFile(filepath.Join(dst, "shared", "item"))
+	require.NoError(t, err)
+	require.Equal(t, "directory link", string(data))
+	data, err = os.ReadFile(filepath.Join(dst, "shared", "file"))
+	require.NoError(t, err)
+	require.Equal(t, "file link", string(data))
+}
+
+func TestPreviewRejectsMissingLocalBranch(t *testing.T) {
+	repo := NewTestRepository(t)
+	m := New(gitadapter.NewReadOnly(t.Context(), repo.Path), &models.Config{})
+	opts := CreateOptions{Branch: "missing", Path: filepath.Join(t.TempDir(), "dst")}
+	_, err := m.Preview(t.Context(), opts, "")
+	require.ErrorContains(t, err, "branch does not exist: missing")
+	opts.Source = "origin/missing"
+	preview, err := m.Preview(t.Context(), opts, "")
+	require.NoError(t, err)
+	require.Equal(t, "unknown", preview.Base)
+}
+
+func TestPreviewReportsUnsafeSetupSkips(t *testing.T) {
+	repo := NewTestRepository(t)
+	gitOutput(t, repo.Path, "remote", "add", "origin", "https://example.com/owner/repo.git")
+	for _, tc := range []struct{ branch, command, reason string }{
+		{"bad'branch", "echo {{.Branch}}", "unsafe_branch"},
+		{"safe-branch", "echo first\necho {{.Path}}", "value_after_first_line"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			gitOutput(t, repo.Path, "branch", tc.branch)
+			cfg := &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", SetupUnreviewedCheckouts: true, SetupCommands: []string{tc.command}}}}
+			m := New(gitadapter.NewReadOnly(t.Context(), repo.Path), cfg)
+			p, err := m.Preview(t.Context(), CreateOptions{Branch: tc.branch, Path: filepath.Join(t.TempDir(), "dst")}, "")
+			require.NoError(t, err)
+			require.Zero(t, p.SetupCommands)
+			require.Contains(t, p.Skipped, PreviewSkip{"setup_commands", tc.reason})
+		})
+	}
 }

@@ -19,7 +19,6 @@ const (
 	CopyReasonTrackedDestination     = "tracked_destination"
 	CopyReasonBaseUnknown            = "base_unknown"
 	CopyReasonDuplicate              = "duplicate"
-	CopyReasonSymlinkDestination     = "symlink_destination"
 	CopyReasonParentIsFile           = "parent_is_file"
 	CopyReasonDestinationIsDirectory = "destination_is_directory"
 	CopyReasonSubmoduleDestination   = "submodule_destination"
@@ -100,13 +99,11 @@ func planCopies(fs filesystem.FileSystemInterface, srcRoot string, patterns []st
 					continue
 				}
 				switch {
-				case mode == "120000":
-					d.Action, d.Reason = "blocked", CopyReasonSymlinkDestination
 				case mode == "160000":
 					d.Action, d.Reason = "blocked", CopyReasonSubmoduleDestination
 				case ancestor == name && mode == "040000":
 					d.Action, d.Reason = "blocked", CopyReasonDestinationIsDirectory
-				case ancestor != name && mode != "040000":
+				case ancestor != name && mode != "040000" && mode != "120000":
 					d.Action, d.Reason = "blocked", CopyReasonParentIsFile
 				case ancestor == name:
 					d.Reason = CopyReasonTrackedDestination

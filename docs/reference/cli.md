@@ -435,10 +435,12 @@ command to include its settings. `--explain-path` requires the preview, and
 `--take` and `--interactive` cannot be combined with it.
 
 Copy reasons are `new_file`, `tracked_destination`, `base_unknown`,
-`duplicate`, `invalid_glob`, `unmatched`, `symlink_destination`,
+`duplicate`, `invalid_glob`, `unmatched`,
 `parent_is_file`, `destination_is_directory`, `submodule_destination`, and
 `source_error`.
 Explanations may also say `no_rule`, `escapes_repository`, or `unreviewed`.
+`no_rule` means no rule matched an existing file in the source checkout; absent
+paths and directories also report `no_rule`.
 
 To start at the current checkout's `HEAD` and bring selected changes along,
 repeat `--take` with `-b`:

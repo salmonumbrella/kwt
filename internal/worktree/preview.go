@@ -129,6 +129,9 @@ func (m *Manager) Preview(ctx context.Context, opts CreateOptions, explain strin
 	} else {
 		p.Mode = "existing"
 		p.BaseRef = "refs/heads/" + opts.Branch
+		if _, err := g.RunCommand("rev-parse", "--verify", p.BaseRef+"^{commit}"); err != nil {
+			return p, fmt.Errorf("branch does not exist: %s", opts.Branch)
+		}
 	}
 	if p.BaseRef != "" {
 		if base, e := g.RunCommand("rev-parse", "--verify", p.BaseRef+"^{commit}"); e == nil {
@@ -170,7 +173,14 @@ func (m *Manager) Preview(ctx context.Context, opts CreateOptions, explain strin
 		data := buildSetupTemplateData(m.git, opts.Branch, p.Destination)
 		commands := setting.SetupCommands
 		if p.Mode != "new" {
-			commands = branchSafeCommands(commands, data)
+			var unsafe, laterLine int
+			commands, unsafe, laterLine = branchSafeCommands(commands, data)
+			if unsafe > 0 {
+				p.Skipped = append(p.Skipped, PreviewSkip{"setup_commands", "unsafe_branch"})
+			}
+			if laterLine > 0 {
+				p.Skipped = append(p.Skipped, PreviewSkip{"setup_commands", "value_after_first_line"})
+			}
 		}
 		run, failed := renderedSetup(commands, data)
 		p.SetupCommands = len(run)

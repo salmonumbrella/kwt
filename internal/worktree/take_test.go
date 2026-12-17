@@ -195,7 +195,7 @@ func TestTakeCopiesRespectTrackedSymlink(t *testing.T) {
 	require.NoError(t, err)
 	data, err := os.ReadFile(filepath.Join(dst, "target"))
 	require.NoError(t, err)
-	require.Equal(t, "tracked", string(data))
+	require.Equal(t, "local", string(data))
 }
 
 func TestTakeLargeSelection(t *testing.T) {
@@ -590,4 +590,16 @@ func TestTakeInputChangesDuringMaterialization(t *testing.T) {
 	require.NoFileExists(t, marker)
 	require.NoDirExists(t, dst)
 	require.Error(t, r.run("show-ref", "--verify", "refs/heads/take"))
+}
+
+func TestTakeCopyMatchesFrozen(t *testing.T) {
+	r := NewTestRepository(t)
+	dst := filepath.Join(t.TempDir(), "dst")
+	m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"*.env"}}}})
+	_, copies, err := m.createWithTakes(t.Context(), CreateOptions{Branch: "take-frozen", Path: dst, NewBranch: true, Takes: []string{":README.md"}})
+	require.NoError(t, err)
+	require.Empty(t, copies)
+	require.NoError(t, os.WriteFile(filepath.Join(r.Path, "new.env"), []byte("late"), 0644))
+	m.runPostWorktreeSetupWithCopies(t.Context(), "take-frozen", dst, copies)
+	require.NoFileExists(t, filepath.Join(dst, "new.env"))
 }
