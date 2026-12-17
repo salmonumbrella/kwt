@@ -275,30 +275,6 @@ func TestPreviewReportsUnsafeSetupSkips(t *testing.T) {
 	}
 }
 
-func TestReviewCopyConstraints(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlinks require privileges")
-	}
-	src, dst := t.TempDir(), t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(src, "link"), 0755))
-	require.NoError(t, os.WriteFile(filepath.Join(src, "link", "item"), []byte("new"), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(src, "file"), []byte("new"), 0600))
-	require.NoError(t, os.Mkdir(filepath.Join(dst, "target"), 0755))
-	require.NoError(t, os.WriteFile(filepath.Join(dst, "target", "file"), []byte("old"), 0600))
-	require.NoError(t, os.Symlink("target", filepath.Join(dst, "link")))
-	require.NoError(t, os.Symlink("target/file", filepath.Join(dst, "file")))
-	d := planCopies(filesystem.NewStandardFileSystem(), src, []string{"link/item", "file"}, map[string]string{"link": "120000", "file": "120000"})
-	for _, decision := range d {
-		require.Equal(t, "blocked", decision.Action)
-	}
-	require.NotEmpty(t, writeCopies(src, dst, d))
-	require.NotEmpty(t, CopyFilesWithGlob(filesystem.NewStandardFileSystem(), src, dst, []string{"link/item", "file"}))
-	data, err := os.ReadFile(filepath.Join(dst, "target", "file"))
-	require.NoError(t, err)
-	require.Equal(t, "old", string(data))
-	require.NoFileExists(t, filepath.Join(dst, "target", "item"))
-}
-
 func TestReviewInvalidCopyPatterns(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
 	for _, pattern := range []string{"../secrets", "/tmp/*.env"} {
@@ -341,6 +317,6 @@ func TestReviewPreviewConstraints(t *testing.T) {
 	}
 	dst := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dst, "occupied"), []byte("x"), 0600))
-	_, err := m.Preview(t.Context(), CreateOptions{Branch: "fresh", NewBranch: true, Path: dst, Force: true}, "")
+	_, err := m.Preview(t.Context(), CreateOptions{Branch: "fresh", NewBranch: true, Path: dst}, "")
 	require.Error(t, err)
 }

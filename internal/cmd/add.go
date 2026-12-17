@@ -282,8 +282,9 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			launch = false
 		}
 		var previewGit *git.Git
+		var cwd string
 		if addDryRun {
-			cwd, err := os.Getwd()
+			cwd, err = os.Getwd()
 			if err != nil {
 				return err
 			}
@@ -305,11 +306,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			}
 		}
 		if addDryRun {
-			cwd, err := os.Getwd()
-			if err != nil {
-				return err
-			}
-			preview, err := worktree.New(previewGit, ctx.Config).Preview(commandContext, worktree.CreateOptions{Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Force: addForce}, addExplainPath)
+			preview, err := worktree.New(previewGit, ctx.Config).Preview(commandContext, worktree.CreateOptions{Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch}, addExplainPath)
 			if err != nil {
 				return err
 			}

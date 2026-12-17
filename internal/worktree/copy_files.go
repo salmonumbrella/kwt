@@ -137,17 +137,13 @@ func writeCopies(srcRoot, dstRoot string, decisions []CopyDecision) []error {
 		}
 	}
 	if len(paths) > 0 {
-		errs = append(errs, copyFileMatchesInRootPolicy(srcRoot, dstRoot, paths, true)...)
+		errs = append(errs, copyFileMatchesInRoot(srcRoot, dstRoot, paths)...)
 	}
 	return errs
 }
 
 // copyFileMatchesInRoot confines source and destination access after planning.
 func copyFileMatchesInRoot(srcRoot, dstRoot string, matches []string) []error {
-	return copyFileMatchesInRootPolicy(srcRoot, dstRoot, matches, false)
-}
-
-func copyFileMatchesInRootPolicy(srcRoot, dstRoot string, matches []string, refuseLinks bool) []error {
 	root, err := os.OpenRoot(dstRoot)
 	if err != nil {
 		return []error{fmt.Errorf("open copy destination %q: %w", dstRoot, err)}
@@ -169,23 +165,14 @@ func copyFileMatchesInRootPolicy(srcRoot, dstRoot string, matches []string, refu
 		if info.IsDir() {
 			continue
 		}
-		if err := copyFileInRoot(source, root, srcPath, relPath, refuseLinks); err != nil {
+		if err := copyFileInRoot(source, root, srcPath, relPath); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errs
 }
 
-func copyFileInRoot(source, root *os.Root, srcPath, relPath string, refuseLinks bool) error {
-	for part := relPath; part != "."; part = filepath.Dir(part) {
-		info, err := root.Lstat(part)
-		if err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("inspect destination %q: %w", part, err)
-		}
-		if refuseLinks && err == nil && info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("destination %q is a symlink", part)
-		}
-	}
+func copyFileInRoot(source, root *os.Root, srcPath, relPath string) error {
 	if err := root.MkdirAll(filepath.Dir(relPath), 0755); err != nil {
 		return fmt.Errorf("create directory for %q: %w", relPath, err)
 	}

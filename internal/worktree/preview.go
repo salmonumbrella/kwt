@@ -143,10 +143,8 @@ func (m *Manager) Preview(ctx context.Context, opts CreateOptions, explain strin
 		}
 	}
 	if opts.NewBranch {
-		if opts.Source == "" {
-			if _, err := g.RunCommand("show-ref", "--verify", "--quiet", "refs/heads/"+opts.Branch); err == nil {
-				return p, fmt.Errorf("branch already exists: %s", opts.Branch)
-			}
+		if opts.Source == "" && localExists {
+			return p, fmt.Errorf("branch already exists: %s", opts.Branch)
 		}
 		p.Mode = "new"
 		p.Provisional = true
@@ -164,8 +162,8 @@ func (m *Manager) Preview(ctx context.Context, opts CreateOptions, explain strin
 		p.BaseRef = opts.Source
 	} else {
 		p.Mode = "existing"
-		p.BaseRef = "refs/heads/" + opts.Branch
-		if _, err := g.RunCommand("rev-parse", "--verify", p.BaseRef+"^{commit}"); err != nil {
+		p.BaseRef = localRef
+		if !localExists {
 			return p, fmt.Errorf("branch does not exist: %s", opts.Branch)
 		}
 	}
