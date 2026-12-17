@@ -408,6 +408,9 @@ func (c *Client) Read(ctx context.Context, address string, lines int) (*Read, er
 		return err
 	})
 	if err != nil {
+		if IsKind(err, "not_found") {
+			return nil, fmt.Errorf("%w; output may have been removed by --auto-cleanup: %w", missingAddressError(address), err)
+		}
 		return nil, fmt.Errorf("read Core terminal %s: %w", address, err)
 	}
 	return result, nil

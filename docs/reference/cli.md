@@ -1826,11 +1826,12 @@ CSV cannot be combined.
 
 `read` shows the live or last screen of an exact local kwt-managed standalone
 terminal address. `--lines N` requests up to N history lines above the screen
-(default 0). Plain output goes to stdout with control characters escaped;
-`--json` preserves raw text in `address`, `text`, `how`, `complete`, and
-optional `why` fields. Partial reads warn on stderr and succeed. Names, remote
-addresses, unmanaged terminals, workspaces, pending launches and missing records
-are refused. Output disappears when `--auto-cleanup` removes the record.
+(default 0). Plain output goes to stdout with control characters escaped and a
+final newline added when needed. `--json` encodes the response in `address`,
+`text`, `how`, `complete`, and optional `why` fields without terminal-control
+escaping. Partial reads warn on stderr and succeed. Names, remote addresses,
+unmanaged terminals, workspaces, pending launches and missing records are
+refused. Output disappears when `--auto-cleanup` removes the record.
 `list` and `--watch` do not request or include the read response; screen text
 is not a listing field, although argv, title and status messages are Core
 metadata that can overlap it.

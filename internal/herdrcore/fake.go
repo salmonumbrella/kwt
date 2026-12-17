@@ -354,7 +354,12 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 			return nil, notFound
 		}
 		f.readLines = append(f.readLines, params.Lines)
-		return f.reads[address], nil
+		read := f.reads[address]
+		result := map[string]any{"text": read.Text, "how": read.How, "complete": read.Complete, "why": read.Why}
+		if read.Address != "" {
+			result["address"] = read.Address
+		}
+		return result, nil
 	case "terminal.run":
 		if params.Name != "" && slices.ContainsFunc(f.terminals, func(t Terminal) bool { return t.Name == params.Name && t.State == "live" }) {
 			return nil, &RPCError{Message: fmt.Sprintf("a live terminal is already named %q", params.Name), Kind: "name_taken"}

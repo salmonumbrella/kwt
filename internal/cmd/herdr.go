@@ -66,14 +66,22 @@ func newHerdrReadCommand(client herdrClient) *cobra.Command {
 				return err
 			}
 			if !result.Complete {
-				if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Warning: partial terminal read (%s): %s\n", escapeTerminalControls(result.How), escapeTerminalControls(result.Why)); err != nil {
+				warning := fmt.Sprintf("Warning: partial terminal read (%s)", escapeTerminalControls(result.How))
+				if result.Why != "" {
+					warning += ": " + escapeTerminalControls(result.Why)
+				}
+				if _, err := fmt.Fprintln(cmd.ErrOrStderr(), warning); err != nil {
 					return err
 				}
 			}
 			if asJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
 			}
-			_, err = io.WriteString(cmd.OutOrStdout(), escapeTerminalControls(result.Text))
+			text := escapeTerminalControls(result.Text)
+			if text != "" && !strings.HasSuffix(text, "\n") {
+				text += "\n"
+			}
+			_, err = io.WriteString(cmd.OutOrStdout(), text)
 			return err
 		}),
 	}

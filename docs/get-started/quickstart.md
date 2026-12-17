@@ -112,6 +112,8 @@ Ctrl+\. The terminal outlives the kwt process. When its command exits, Core
 retains a finished record and output; it does not start a replacement shell.
 Use `kwt herdr list --all` to include finished terminals, and use the exact
 address from the list when identifiers match more than one terminal.
+Inspect a finished terminal's output with `kwt herdr read t7 --lines 80`, using
+its address from the list.
 
 Stop the terminal before removing its checkout:
 

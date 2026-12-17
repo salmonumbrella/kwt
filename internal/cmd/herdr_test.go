@@ -51,6 +51,9 @@ func TestHerdrRead(t *testing.T) {
 	}{
 		{"negative", []string{"read", "t7", "--lines", "-1"}, nil, nil, "", "", 0},
 		{"plain", []string{"read", "t7", "--lines", "80"}, &herdrcore.Read{Address: "t7", Text: "\x1b\rhi\n", How: "part\x1b", Why: "lost\r"}, nil, `\x1b\x0dhi` + "\n", `part\x1b`, 1},
+		{"no newline", []string{"read", "t7"}, &herdrcore.Read{Text: "failure", Complete: true}, nil, "failure\n", "", 1},
+		{"empty", []string{"read", "t7"}, &herdrcore.Read{Complete: true}, nil, "", "", 1},
+		{"partial without reason", []string{"read", "t7"}, &herdrcore.Read{How: "screen"}, nil, "", "Warning: partial terminal read (screen)\n", 1},
 		{"json", []string{"read", "t7", "--json"}, &herdrcore.Read{Address: "t7", Text: "\x1b\r", How: "screen", Complete: false, Why: "lost"}, nil, `{"address":"t7","text":"\u001b\r","how":"screen","complete":false,"why":"lost"}`, "lost", 1},
 		{"error", []string{"read", "t7"}, nil, errors.New("gone"), "", "", 1},
 	} {
