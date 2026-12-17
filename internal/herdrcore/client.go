@@ -133,6 +133,7 @@ func connectHC(ctx context.Context, env []string) (*session, error) {
 	}
 	closer := func() error {
 		_ = stdin.Close()
+		_ = stdout.Close()
 		return command.Wait()
 	}
 	s, err := newSession(ctx, stdout, stdin, closer)

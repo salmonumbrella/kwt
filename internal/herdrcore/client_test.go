@@ -1,16 +1,67 @@
 package herdrcore
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestHCConnectOversizedRead(t *testing.T) {
+	if os.Getenv("KWT_FAKE_HC") == "1" {
+		input := bufio.NewReader(os.Stdin)
+		_, _ = input.ReadString('\n')
+		fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","id":1,"result":{"generation":1}}`)
+		_, _ = input.ReadString('\n')
+		fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","id":2,"result":{"address":"t7","labels":{"kwt.managed":"true"}}}`)
+		_, _ = input.ReadString('\n')
+		chunk := strings.Repeat("x", 64*1024)
+		for range 512 {
+			if _, err := os.Stdout.WriteString(chunk); err != nil {
+				os.Exit(0)
+			}
+		}
+		os.Exit(0)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a shell executable")
+	}
+	dir := t.TempDir()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nexec " + strconv.Quote(executable) + " -test.run=^TestHCConnectOversizedRead$\n"
+	if err := os.WriteFile(filepath.Join(dir, "hc"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	t.Setenv("KWT_FAKE_HC", "1")
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	_, err = NewClient().Read(ctx, "t7", 1000000)
+	if ctx.Err() != nil {
+		t.Fatalf("oversized read did not return before timeout: %v", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "token too long") {
+		t.Fatalf("oversized read error = %v, want scanner token too long", err)
+	}
+}
 
 // standaloneClient talks to fake through the same session code hc connect uses.
 func standaloneClient(t *testing.T, fake *FakeCore) (*Client, *[]string) {
