@@ -85,6 +85,7 @@ kwt pr import 17 --project github.com/acme/widget \
 kwt sync status
 kwt exec fix/parser-race -- go test ./internal/parser
 kwt exec --relative feature -- go test ./...
+kwt exec --on devbox widget:feature -- go test ./...
 kwt exec --temp --rev HEAD -- go test ./internal/parser
 kwt doctor
 kwt prune --merged --dry-run
@@ -110,6 +111,27 @@ Both worktrees must be registered in the same Git repository, even with
 `--global`. If the directory is missing, is a file, or resolves outside the
 target worktree, the command fails before launch. Only a caller at the root
 can map to the target root. You cannot combine `--relative` with `--temp`.
+
+`kwt exec --on HOST project:branch -- command [args...]` runs at the root
+of one existing checkout on the SSH host. Both names must match exactly.
+The host needs kwt on its non-interactive shell's PATH and a known SSH host
+key. Review a new key first with `kwt ssh lease --host-key-policy review HOST`.
+The command uses the host you name and the same strict policy as `kwt ssh exec`.
+
+On the host, `kwt projects add <path>` registers a project. Its worktree
+also needs a complete registry entry with the repository, branch, absolute
+path and current generation (the checkout's identity). When creating a new
+checkout, `kwt add --expires 7d feature` records those fields. A plain
+`kwt add` can leave them unset. For a checkout from an existing branch,
+inspect its contents first and use `kwt open` on the host to record review.
+Opening a checkout does not fill in missing registry fields.
+
+Missing, ambiguous, unreviewed, expired and changed checkouts are refused.
+There is no file transfer, creation, setup or picker. You cannot combine
+`--on` with `--global`, `--relative`, `--stay` or `--temp`.
+The encoded request is limited to 16 KiB and is visible in process listings.
+Send secrets and large inputs on stdin. The command's output and exit code
+pass through. If the host lacks the helper, kwt reports the failure once.
 
 `kwt exec --temp [--rev REV] [--keep] -- command [args...]` runs the command
 at the root of a private, detached Git worktree. It resolves `REV` once

@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/worktree"
@@ -25,7 +26,7 @@ var (
 )
 
 var execCmd = &cobra.Command{
-	Use:                "exec [--relative] [pattern] -- command [args...]\n  kwt exec --temp [--rev REV] [--keep] -- command [args...]",
+	Use:                "exec [--relative] [pattern] -- command [args...]\n  kwt exec --on HOST project:branch -- command [args...]\n  kwt exec --temp [--rev REV] [--keep] -- command [args...]",
 	Short:              "Execute command in worktree directory",
 	DisableFlagParsing: true,
 	Long: `Execute a command in a worktree directory without changing the current directory.
@@ -34,6 +35,9 @@ The command runs in a subshell with the working directory set to the selected wo
 With --relative, use the matching directory in another worktree of this repository.
 The directory must exist and resolve inside that worktree. --stay uses it too.
 Use -- to separate kwt arguments from the command to execute.
+
+With --on, use one exact, reviewed registry entry on the named SSH host.
+The host must already have kwt and the checkout. Put secrets on stdin.
 
 With --temp, run in a private detached checkout of the selected commit without
 session or worktree setup. Writes are disposable. Ports and databases are shared.
@@ -46,6 +50,9 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
   
   # Run tests in the same module on another branch
   kwt exec --relative feature -- go test ./...
+
+  # Run in a registered checkout on a build host
+  kwt exec --on devbox project:feature -- go test ./...
 
   # Test a commit without touching local edits
   kwt exec --temp --rev HEAD -- go test ./...
@@ -84,6 +91,7 @@ If no pattern is provided, all worktrees will be shown in the fuzzy finder.`,
 
 func init() {
 	rootCmd.AddCommand(execCmd)
+	execCmd.Flags().String("on", "", "Run in an existing reviewed checkout on this SSH host")
 	execCmd.Flags().Bool("relative", false, "Run from the matching subdirectory of the selected worktree")
 	execCmd.Flags().Bool("temp", false, "Run in a disposable checkout")
 	execCmd.Flags().String("rev", "HEAD", "Commit to check out with --temp")
@@ -96,6 +104,8 @@ func init() {
 // execArgs holds parsed execution arguments
 type execArgs struct {
 	pattern     string
+	on          string
+	remote      *execOnTarget
 	temp, keep  bool
 	relative    bool
 	rev         string
@@ -108,6 +118,7 @@ type execArgs struct {
 func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 	result := &execArgs{}
 	dashDashIndex := -1
+	positionals := 0
 
 	// Parse flags manually
 	i := 0
@@ -118,6 +129,18 @@ func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 			break
 		}
 
+		if host, inline := strings.CutPrefix(arg, "--on="); inline || arg == "--on" {
+			if !inline && i+1 < len(args) {
+				i++
+				host = args[i]
+			}
+			if result.on != "" || host == "" || strings.HasPrefix(host, "-") {
+				return nil, errors.New("--on requires one SSH host")
+			}
+			result.on = host
+			i++
+			continue
+		}
 		if rev, inline := strings.CutPrefix(arg, "--rev="); inline || arg == "--rev" {
 			if !inline && i+1 < len(args) {
 				i++
@@ -152,7 +175,7 @@ func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 			if strings.HasPrefix(arg, "-") {
 				return nil, fmt.Errorf("unknown flag: %s", arg)
 			}
-			// This is the pattern
+			positionals++
 			if result.pattern == "" {
 				result.pattern = arg
 			}
@@ -164,6 +187,15 @@ func parseExecArgs(cmd *cobra.Command, args []string) (*execArgs, error) {
 		return nil, fmt.Errorf("missing -- separator. Use: kwt exec [pattern] -- command [args...]")
 	}
 
+	if result.on != "" {
+		project, branch, _ := strings.Cut(result.pattern, ":")
+		if positionals != 1 || project == "" || branch == "" || strings.Contains(branch, ":") {
+			return nil, errors.New("--on requires exactly one project:branch")
+		}
+		if result.temp || result.relative || result.global || result.stay {
+			return nil, errors.New("--on cannot be combined with --temp, --relative, --global or --stay")
+		}
+	}
 	if result.temp && (result.pattern != "" || result.global || result.stay || result.relative) {
 		return nil, fmt.Errorf("--temp cannot be combined with a pattern, --global, --stay or --relative")
 	}
@@ -194,6 +226,11 @@ func runExec(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	if parsedArgs.on != "" {
+		return withGracefulSignals(func(cmd *cobra.Command, _ []string) error {
+			return runExecOn(cmd, parsedArgs)
+		})(cmd, args)
+	}
 	if parsedArgs.temp {
 		return runExecTemp(commandContext(cmd), parsedArgs)
 	}
@@ -282,7 +319,7 @@ func selectGlobalExecWorktree(ctx context.Context, cfg *models.Config, pattern s
 	return selected, nil
 }
 
-func startExecInDirectory(ctx context.Context, target *models.Worktree, relative bool, command func(string) *exec.Cmd) (*exec.Cmd, error) {
+func startExecInDirectory(ctx context.Context, target *models.Worktree, args *execArgs, command func(string) *exec.Cmd) (*exec.Cmd, error) {
 	var cmd *exec.Cmd
 	start := func(dir string) error {
 		candidate := command(dir)
@@ -292,7 +329,11 @@ func startExecInDirectory(ctx context.Context, target *models.Worktree, relative
 		cmd = candidate
 		return nil
 	}
-	if !relative {
+	if args.remote != nil {
+		err := args.remote.start(ctx, start)
+		return cmd, err
+	}
+	if !args.relative {
 		if err := start(target.Path); err != nil {
 			return nil, err
 		}
@@ -368,11 +409,14 @@ func execSubdir(root, dir string) (string, string, error) {
 }
 
 func executeInWorktree(ctx context.Context, target *models.Worktree, args *execArgs) error {
-	cmd, startErr := startExecInDirectory(ctx, target, args.relative, func(dir string) *exec.Cmd {
+	cmd, startErr := startExecInDirectory(ctx, target, args, func(dir string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
 		cmd.Dir = dir
 		cmd.Env = os.Environ()
-		if args.relative {
+		if args.remote != nil {
+			cmd.Env = credentials.StripEnvironment(git.WithoutRepositoryBindings(cmd.Env), args.remote.protected)
+		}
+		if args.relative || args.remote != nil {
 			cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
 		}
 		cmd.Stdin = os.Stdin
@@ -397,7 +441,7 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 
 	if args.stay {
 		// Revalidate after the child, which may have replaced the checkout.
-		shell, shellErr := startExecInDirectory(ctx, target, args.relative, func(dir string) *exec.Cmd {
+		shell, shellErr := startExecInDirectory(ctx, target, args, func(dir string) *exec.Cmd {
 			cmd := shellCommand(ctx, dir)
 			if args.relative {
 				cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
