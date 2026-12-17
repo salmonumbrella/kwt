@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -170,8 +169,8 @@ func resolveExecOnTarget(cfg *models.Config, project, branch string) (*execOnTar
 			match = &cfg.Projects[i]
 		}
 	}
-	if match == nil || !filepath.IsAbs(match.Path) {
-		return nil, errors.New("missing registered project or path on host, register it with kwt projects add <path>")
+	if match == nil {
+		return nil, errors.New("missing registered project on host, register it with kwt projects add <path>")
 	}
 	id, ok := repositoryurl.CanonicalRepositoryIdentity(match.Repository)
 	if !ok {
@@ -189,8 +188,6 @@ func resolveExecOnTarget(cfg *models.Config, project, branch string) (*execOnTar
 	switch {
 	case found == nil:
 		return nil, errors.New("missing matching repository and branch in the worktree registry, " + record)
-	case !filepath.IsAbs(found.Path):
-		return nil, errors.New("missing absolute registry path, " + record)
 	case found.Generation == "":
 		return nil, errors.New("missing registry generation, " + record)
 	case found.CreationToken != "":
@@ -204,10 +201,7 @@ func resolveExecOnTarget(cfg *models.Config, project, branch string) (*execOnTar
 }
 
 func selectExecOnEntry(reg *registry.Registry, repository, branch string) (*registry.WorktreeEntry, error) {
-	repository, ok := repositoryurl.CanonicalRepositoryIdentity(repository)
-	if !ok {
-		return nil, errors.New("missing canonical repository identity")
-	}
+	repository, _ = repositoryurl.CanonicalRepositoryIdentity(repository)
 	found, paths := execOnMatches(reg, repository, branch)
 	if len(paths) > 1 {
 		return nil, fmt.Errorf("ambiguous worktree registry entries for project and branch: %s. Inspect kwt doctor and reconcile stale registry entries", strings.Join(paths, ", "))
@@ -244,12 +238,8 @@ func (t *execOnTarget) start(ctx context.Context, start func(string) error) erro
 			return errors.New("worktree registry entry changed before remote exec")
 		}
 		// EntryMatches refreshes the registry snapshot before this selection.
-		found, err := selectExecOnEntry(t.reg, t.entry.Repository, t.entry.Branch)
-		if err != nil {
+		if _, err := selectExecOnEntry(t.reg, t.entry.Repository, t.entry.Branch); err != nil {
 			return err
-		}
-		if found == nil {
-			return errors.New("worktree registry entry changed before remote exec")
 		}
 		ref, err := s.RunGit(ctx, t.entry.Path, "symbolic-ref", "--quiet", "HEAD")
 		if err != nil || strings.TrimSpace(string(ref)) != "refs/heads/"+t.entry.Branch {

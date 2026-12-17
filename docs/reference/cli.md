@@ -115,14 +115,13 @@ can map to the target root. You cannot combine `--relative` with `--temp`.
 `kwt exec --on HOST project:branch -- command [args...]` runs at the root
 of one existing checkout on the SSH host. Both names must match exactly.
 The host needs kwt on its non-interactive shell's PATH and a known SSH host
-key. Review a new key first with `kwt ssh lease --host-key-policy review HOST`.
-Supply an SSH host alias or hostname only; user and port come from SSH config.
-The command uses the same strict policy as `kwt ssh exec`.
+key. Supply an SSH host alias or hostname only; user and port come from SSH
+config. The command uses the same strict policy as `kwt ssh exec`.
 
 On the host, add a network remote to the repository if it has only a local
 identity, then run `kwt projects add <path>` to register the project. The
-checkout needs a complete registry entry with the repository, branch, absolute
-path and current generation. With a canonical network origin,
+checkout needs a complete registry entry with the repository, branch, path
+and current generation. With a canonical network origin,
 `kwt add --expires <duration> <branch>` records these fields when creating a
 new checkout. It qualifies until the expiry passes. An already reviewed complete
 entry without an expiry also qualifies. A plain `kwt add` can leave the fields
