@@ -65,7 +65,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 		if len(opts.Takes) > 0 {
 			m.runPostWorktreeSetupWithCopies(ctx, opts.Branch, path, copies)
 		} else {
-			m.runPostWorktreeSetup(opts.Branch, path)
+			m.runPostWorktreeSetup(ctx, opts.Branch, path)
 		}
 	}
 	return result, nil
@@ -150,26 +150,33 @@ func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution
 	if remoteErr == nil && exists(remoteRef) {
 		return remoteRef, nil
 	}
+	ref, primaryErr := localDefaultBase(exists, func() (string, error) { return primaryWorktreeBranch(ctx, repo, execution) })
+	if primaryErr == nil {
+		return ref, nil
+	}
+
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	return "", fmt.Errorf("could not resolve default worktree base: remote default unavailable (%v); no local main, master, or primary worktree branch (%v)", remoteErr, primaryErr)
+}
+
+func localDefaultBase(exists func(string) bool, primaryBranch func() (string, error)) (string, error) {
 	for _, branch := range []string{"main", "master"} {
 		ref := "refs/heads/" + branch
 		if exists(ref) {
 			return ref, nil
 		}
 	}
-	// PrimaryPath and symbolic-ref stay within the Git 2.20 baseline, and a
-	// bare repository reports the branch its HEAD names.
-	primaryBranch, primaryErr := primaryWorktreeBranch(ctx, repo, execution)
-	if primaryErr == nil {
-		ref := "refs/heads/" + primaryBranch
-		if exists(ref) {
-			return ref, nil
-		}
-		primaryErr = fmt.Errorf("primary worktree branch %s does not exist", primaryBranch)
+	branch, err := primaryBranch()
+	if err != nil {
+		return "", err
 	}
-	if ctx.Err() != nil {
-		return "", ctx.Err()
+	ref := "refs/heads/" + branch
+	if exists(ref) {
+		return ref, nil
 	}
-	return "", fmt.Errorf("could not resolve default worktree base: remote default unavailable (%v); no local main, master, or primary worktree branch (%v)", remoteErr, primaryErr)
+	return "", fmt.Errorf("primary worktree branch %s does not exist", branch)
 }
 
 func primaryWorktreeBranch(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions) (string, error) {

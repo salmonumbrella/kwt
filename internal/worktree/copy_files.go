@@ -4,56 +4,122 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 
 	"github.com/bmatcuk/doublestar/v4"
 	"go.kenn.io/kwt/internal/filesystem"
 )
 
-// CopyFilesWithGlob copies files from srcRoot to dstRoot, supporting glob patterns and preserving directory structure.
-// Errors are returned for each failed copy, but copying continues for all files.
+// Copy outcome reasons describe how a rule affects a path.
+const (
+	CopyReasonInvalidGlob            = "invalid_glob"
+	CopyReasonUnmatched              = "unmatched"
+	CopyReasonNewFile                = "new_file"
+	CopyReasonTrackedDestination     = "tracked_destination"
+	CopyReasonBaseUnknown            = "base_unknown"
+	CopyReasonDuplicate              = "duplicate"
+	CopyReasonSymlinkDestination     = "symlink_destination"
+	CopyReasonParentIsFile           = "parent_is_file"
+	CopyReasonDestinationIsDirectory = "destination_is_directory"
+	CopyReasonSubmoduleDestination   = "submodule_destination"
+	CopyReasonSourceError            = "source_error"
+	CopyReasonNoRule                 = "no_rule"
+	CopyReasonEscapesRepository      = "escapes_repository"
+	CopyReasonUnreviewed             = "unreviewed"
+)
+
+// CopyDecision records the first rule's decision for a source path.
+type CopyDecision struct {
+	Rule   int    `json:"rule"`
+	Path   string `json:"path,omitempty"`
+	Action string `json:"action"`
+	Reason string `json:"reason"`
+}
+
+// CopyFilesWithGlob copies files into a directory. fs is used for source stat;
+// confined destination writes use the operating system filesystem.
 func CopyFilesWithGlob(fs filesystem.FileSystemInterface, srcRoot, dstRoot string, patterns []string) []error {
-	var errs []error
-	for _, pattern := range patterns {
-		patternErrs := copyFilesForPattern(fs, srcRoot, dstRoot, pattern)
-		errs = append(errs, patternErrs...)
-	}
-	return errs
+	return writeCopies(srcRoot, dstRoot, planCopies(fs, srcRoot, patterns, map[string]string{}))
 }
 
 func copyFileMatches(srcRoot, pattern string) ([]string, error) {
 	return doublestar.Glob(os.DirFS(srcRoot), pattern)
 }
 
-// copyFilesForPattern processes a single glob pattern and copies matching files.
-func copyFilesForPattern(fs filesystem.FileSystemInterface, srcRoot, dstRoot, pattern string) []error {
-	// matches are relative paths from srcRoot
-	matches, err := copyFileMatches(srcRoot, pattern)
-	if err != nil {
-		return []error{fmt.Errorf("invalid glob pattern %q: %w", pattern, err)}
+func planCopies(fs filesystem.FileSystemInterface, srcRoot string, patterns []string, tracked map[string]string) []CopyDecision {
+	var decisions []CopyDecision
+	seen := map[string]bool{}
+	for i, pattern := range patterns {
+		matches, err := copyFileMatches(srcRoot, pattern)
+		if err != nil {
+			decisions = append(decisions, CopyDecision{Rule: i + 1, Action: "skip", Reason: CopyReasonInvalidGlob})
+			continue
+		}
+		if len(matches) == 0 {
+			decisions = append(decisions, CopyDecision{Rule: i + 1, Action: "skip", Reason: CopyReasonUnmatched})
+			continue
+		}
+		for _, name := range matches {
+			if seen[name] {
+				decisions = append(decisions, CopyDecision{Rule: i + 1, Path: name, Action: "skip", Reason: CopyReasonDuplicate})
+				continue
+			}
+			info, err := fs.Stat(filepath.Join(srcRoot, filepath.FromSlash(name)))
+			if err != nil {
+				seen[name] = true
+				decisions = append(decisions, CopyDecision{Rule: i + 1, Path: name, Action: "blocked", Reason: CopyReasonSourceError})
+				continue
+			}
+			if info.IsDir() {
+				continue
+			}
+			d := CopyDecision{Rule: i + 1, Path: name, Action: "copy", Reason: CopyReasonNewFile}
+			seen[name] = true
+			if tracked == nil {
+				d.Reason = CopyReasonBaseUnknown
+			}
+			for ancestor := name; ancestor != "."; ancestor = path.Dir(ancestor) {
+				mode, ok := tracked[ancestor]
+				if !ok {
+					continue
+				}
+				switch {
+				case mode == "120000":
+					d.Action, d.Reason = "blocked", CopyReasonSymlinkDestination
+				case mode == "160000":
+					d.Action, d.Reason = "blocked", CopyReasonSubmoduleDestination
+				case ancestor == name && mode == "040000":
+					d.Action, d.Reason = "blocked", CopyReasonDestinationIsDirectory
+				case ancestor != name && mode != "040000":
+					d.Action, d.Reason = "blocked", CopyReasonParentIsFile
+				case ancestor == name:
+					d.Reason = CopyReasonTrackedDestination
+				}
+				if d.Action == "blocked" {
+					break
+				}
+			}
+			decisions = append(decisions, d)
+		}
 	}
-
-	return copyFileMatchesTo(fs, srcRoot, dstRoot, matches)
+	return decisions
 }
 
-func copyFileMatchesTo(fs filesystem.FileSystemInterface, srcRoot, dstRoot string, matches []string) []error {
+func writeCopies(srcRoot, dstRoot string, decisions []CopyDecision) []error {
+	var paths []string
 	var errs []error
-	for _, relPath := range matches {
-		srcPath := filepath.Join(srcRoot, relPath)
-		info, err := fs.Stat(srcPath)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("stat %q: %w", srcPath, err))
-			continue
+	for _, d := range decisions {
+		if d.Action == "copy" {
+			paths = append(paths, filepath.FromSlash(d.Path))
 		}
-		if info.IsDir() {
-			continue
-		}
-
-		if err := copySingleFile(fs, srcRoot, dstRoot, srcPath); err != nil {
-			errs = append(errs, err)
+		if d.Action == "blocked" || d.Reason == CopyReasonInvalidGlob {
+			errs = append(errs, fmt.Errorf("copy rule %d %q: %s", d.Rule, d.Path, d.Reason))
 		}
 	}
-
+	if len(paths) > 0 {
+		errs = append(errs, copyFileMatchesInRoot(srcRoot, dstRoot, paths)...)
+	}
 	return errs
 }
 
@@ -91,22 +157,6 @@ func copyFileInRoot(root *os.Root, srcPath, relPath string) error {
 		func() (io.WriteCloser, error) {
 			return root.OpenFile(relPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0666)
 		})
-}
-
-// copySingleFile copies a single file from srcPath to the corresponding path under dstRoot.
-func copySingleFile(fs filesystem.FileSystemInterface, srcRoot, dstRoot, srcPath string) error {
-	relPath, err := filepath.Rel(srcRoot, srcPath)
-	if err != nil {
-		return fmt.Errorf("compute relative path for %q: %w", srcPath, err)
-	}
-
-	dstPath := filepath.Join(dstRoot, relPath)
-	if err := fs.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
-		return fmt.Errorf("create directory for %q: %w", dstPath, err)
-	}
-	return copyFileStream(srcPath, dstPath,
-		func() (io.ReadCloser, error) { return fs.Open(srcPath) },
-		func() (io.WriteCloser, error) { return fs.Create(dstPath) })
 }
 
 func copyFileStream(srcPath, dstPath string, openSrc func() (io.ReadCloser, error), openDst func() (io.WriteCloser, error)) (retErr error) {

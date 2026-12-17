@@ -413,6 +413,33 @@ When `kwt add -b` creates a branch, it fetches `origin` and starts from its
 default branch. If that remote base is unavailable, it falls back to local
 `main`, then `master`, then the branch checked out in the primary worktree.
 
+Preview file copies and setup without creating a worktree:
+
+```sh
+kwt add -b spike --dry-run --json --explain-path README.md
+```
+
+`--dry-run` and `--json` must be used together. The compact JSON reports the
+mode, destination, base commit and ref, copy and setup counts, skipped actions,
+per-rule outcomes, and an optional explanation for the requested path. It
+contains no command text or file contents. Template rendering failures are
+counted as `setup_template_errors`. A new branch's base is local and marked
+`provisional`: the real run fetches origin's default first. An unavailable base
+is `unknown`, and its copy decisions use `base_unknown`.
+
+The preview does not fetch, create a branch or worktree, run setup or launch a
+workspace. Normal configuration initialization still runs. It never prompts
+for local configuration trust: untrusted or unsafe local configuration is
+skipped and reported as `local_config`. Trust an untrusted file with a normal
+command to include its settings. `--explain-path` requires the preview, and
+`--take` and `--interactive` cannot be combined with it.
+
+Copy reasons are `new_file`, `tracked_destination`, `base_unknown`,
+`duplicate`, `invalid_glob`, `unmatched`, `symlink_destination`,
+`parent_is_file`, `destination_is_directory`, `submodule_destination`, and
+`source_error`.
+Explanations may also say `no_rule`, `escapes_repository`, or `unreviewed`.
+
 To start at the current checkout's `HEAD` and bring selected changes along,
 repeat `--take` with `-b`:
 

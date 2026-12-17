@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -27,6 +29,9 @@ import (
 )
 
 var (
+	addDryRun               bool
+	addJSON                 bool
+	addExplainPath          string
 	addBranch               bool
 	addInteractive          bool
 	addForce                bool
@@ -62,6 +67,9 @@ With -b, use --take :PATH for the staged version or --take .:PATH for
 the version on disk. This starts at the current HEAD and leaves the selected
 changes unstaged before setup. Paths are relative to the repository root.
 
+Use --dry-run --json to preview copies and setup without creating a worktree.
+Use --explain-path to explain one repository-relative path.
+
 Use --from with a fetched remote ref to create a local tracking branch and its
 worktree. Shorthand such as origin/topic is verified and resolved to its full
 refs/remotes/... identity before creation. Existing local and remote-branch
@@ -79,6 +87,9 @@ the checkout and explicitly open it. Opening does not run repository setup.`,
 
   # Create new branch and worktree
   kwt add -b feature/api-v2
+
+  # Preview copies and explain one path
+  kwt add -b spike --dry-run --json --explain-path README.md
 
   # Take staged changes under pkg and the current README from disk
   kwt add -b spike --take :pkg --take .:README.md
@@ -101,6 +112,9 @@ the checkout and explicitly open it. Opening does not run repository setup.`,
 func init() {
 	rootCmd.AddCommand(addCmd)
 
+	addCmd.Flags().BoolVar(&addDryRun, "dry-run", false, "Preview without creating a worktree")
+	addCmd.Flags().BoolVar(&addJSON, "json", false, "Output preview as JSON")
+	addCmd.Flags().StringVar(&addExplainPath, "explain-path", "", "Explain a repository-relative path")
 	addCmd.Flags().BoolVarP(&addBranch, "branch", "b", false, "Create new branch")
 	addCmd.Flags().BoolVarP(&addInteractive, "interactive", "i", false, "Select branch using fuzzy finder")
 	addCmd.Flags().BoolVarP(&addForce, "force", "f", false, "Overwrite existing directory")
@@ -174,6 +188,15 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			)
 		}
 
+		if addDryRun != addJSON {
+			return fmt.Errorf("--dry-run and --json are required together")
+		}
+		if (addExplainPath != "" || commandFlagChanged(cmd, "explain-path")) && !addDryRun {
+			return fmt.Errorf("--explain-path requires --dry-run")
+		}
+		if addDryRun && (len(addTakes) > 0 || addInteractive) {
+			return fmt.Errorf("--dry-run cannot be combined with --take or --interactive")
+		}
 		if len(addTakes) != 0 && !addBranch {
 			return fmt.Errorf("--take requires -b")
 		}
@@ -258,6 +281,45 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		if unreviewedSource {
 			launch = false
 		}
+		var previewGit *git.Git
+		if addDryRun {
+			cwd, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			previewGit = git.NewReadOnly(commandContext, cwd)
+		}
+		if remoteSource != "" {
+			sourceGit := ctx.Git
+			if addDryRun {
+				sourceGit = previewGit
+			}
+			resolved, resolveErr := resolveFetchedRemote(sourceGit, remoteSource)
+			if resolveErr != nil && !(addDryRun && errors.Is(resolveErr, errRemoteRefNotFound)) {
+				return resolveErr
+			}
+			if resolveErr != nil {
+				remoteSource = "refs/remotes/" + remoteSource
+			} else {
+				remoteSource = resolved
+			}
+		}
+		if addDryRun {
+			cwd, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			preview, err := worktree.New(previewGit, ctx.Config).Preview(commandContext, worktree.CreateOptions{Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch}, addExplainPath)
+			if err != nil {
+				return err
+			}
+			trust := config.TargetConfigTrust(config.DefaultTrustStorePath(), cwd)
+			if trust == config.ConfigUntrusted || trust == config.ConfigUnsafe {
+				preview.LocalConfig = string(trust)
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(preview)
+		}
+
 		var layout models.Layout
 		if launch {
 			layout, _, err = prepareLaunch(ctx)
@@ -270,19 +332,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			worktreePath       string
 			worktreeGeneration string
 		)
-		if remoteSource != "" {
-			branches, listErr := ctx.Git.ListBranches(true)
-			if listErr != nil {
-				return fmt.Errorf("list fetched remote refs: %w", listErr)
-			}
-			remoteSource, err = resolveRemoteBranchSource(
-				branches,
-				remoteSource,
-			)
-			if err != nil {
-				return err
-			}
-		}
+
 		mainPath, err := ctx.Git.GetMainRepositoryPath()
 		if err != nil {
 			return fmt.Errorf("identify main repository: %w", err)
@@ -442,6 +492,16 @@ func registerWorktreeExpiration(
 	)
 }
 
+var errRemoteRefNotFound = errors.New("remote ref not found")
+
+func resolveFetchedRemote(g *git.Git, requested string) (string, error) {
+	branches, err := g.ListBranches(true)
+	if err != nil {
+		return "", fmt.Errorf("list fetched remote refs: %w", err)
+	}
+	return resolveRemoteBranchSource(branches, requested)
+}
+
 func resolveRemoteBranchSource(
 	branches []models.Branch,
 	requested string,
@@ -468,8 +528,8 @@ func resolveRemoteBranchSource(
 	}
 	if match == "" {
 		return "", fmt.Errorf(
-			"remote ref %q was not found; fetch it first",
-			requested,
+			"remote ref %q was not found; fetch it first: %w",
+			requested, errRemoteRefNotFound,
 		)
 	}
 	return match, nil

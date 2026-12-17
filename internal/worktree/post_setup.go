@@ -9,7 +9,6 @@ import (
 
 	"go.kenn.io/kwt/internal/command"
 	"go.kenn.io/kwt/internal/credentials"
-	"go.kenn.io/kwt/internal/filesystem"
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
@@ -18,8 +17,8 @@ import (
 
 // runPostWorktreeSetup runs file copy and setup commands for the new worktree.
 // branch is used as the raw value for {{.Branch}} in templated setup commands.
-func (m *Manager) runPostWorktreeSetup(branch, worktreePath string) {
-	m.runPostWorktreeSetupWithExecutor(context.Background(), command.NewStandardExecutor(), branch, worktreePath)
+func (m *Manager) runPostWorktreeSetup(ctx context.Context, branch, worktreePath string) {
+	m.runPostWorktreeSetupWithExecutor(ctx, command.NewStandardExecutor(), branch, worktreePath)
 }
 
 // runPostWorktreeSetupWithExecutor is the test seam for runPostWorktreeSetup.
@@ -50,7 +49,7 @@ func (m *Manager) runPostWorktreeSetupWithExecutorAndCopies(ctx context.Context,
 
 	var copyErrors []error
 	if copies == nil {
-		copyErrors = CopyFilesWithGlob(filesystem.NewStandardFileSystem(), repoRoot, worktreePath, repoSetting.CopyFiles)
+		copyErrors = m.copyFilesInCheckout(ctx, repoRoot, worktreePath, repoSetting.CopyFiles)
 	} else {
 		copyErrors = copyFileMatchesInRoot(repoRoot, worktreePath, *copies)
 	}
@@ -198,13 +197,9 @@ func (e *safeSetupExecutor) ExecuteInDirWithOutput(ctx context.Context, dir, nam
 // runRenderedSetup renders setup commands, runs them in path, and reports
 // template errors, output, and command failures as warnings.
 func runRenderedSetup(ctx context.Context, executor Executor, path string, commands []string, data *template.TemplateData) []SetupResult {
-	toRun := make([]string, 0, len(commands))
-	for _, rc := range template.RenderCommands(commands, data) {
-		if rc.Err != nil {
-			fmt.Fprintf(os.Stderr, "[kwt] setup command template error: %v\n", rc.Err)
-			continue
-		}
-		toRun = append(toRun, rc.Rendered)
+	toRun, failed := renderedSetup(commands, data)
+	for _, rc := range failed {
+		fmt.Fprintf(os.Stderr, "[kwt] setup command template error: %v\n", rc.Err)
 	}
 
 	results := RunSetupCommands(ctx, executor, path, toRun)
@@ -218,4 +213,17 @@ func runRenderedSetup(ctx context.Context, executor Executor, path string, comma
 	}
 
 	return results
+}
+
+func renderedSetup(commands []string, data *template.TemplateData) ([]string, []template.RenderedCommand) {
+	var run []string
+	var failed []template.RenderedCommand
+	for _, rc := range template.RenderCommands(commands, data) {
+		if rc.Err != nil {
+			failed = append(failed, rc)
+		} else {
+			run = append(run, rc.Rendered)
+		}
+	}
+	return runnableCommands(run), failed
 }
