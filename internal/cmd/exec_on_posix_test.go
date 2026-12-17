@@ -20,6 +20,11 @@ import (
 func TestExecOnPeer(t *testing.T) {
 	primary, checkout := newChangesSubprocessWorktrees(t)
 	home := newChangesSubprocessHome(t, primary)
+	configFile, err := os.OpenFile(filepath.Join(home, "config.toml"), os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = configFile.WriteString("\n[fleet]\ntoken_env = 'CUSTOM_FLEET'\n")
+	require.NoError(t, err)
+	require.NoError(t, configFile.Close())
 	reg, err := registry.NewAt(home)
 	require.NoError(t, err)
 	require.NoError(t, reg.Register(&registry.WorktreeEntry{
@@ -38,7 +43,10 @@ func TestExecOnPeer(t *testing.T) {
 		// OpenSSH joins all words after the destination for the login shell.
 		peer := exec.CommandContext(ctx, "/bin/sh", "-c", strings.Join(args[3:], " "))
 		peer.Dir = primary
-		peer.Env = append(os.Environ(), "KWT_HOME="+home, "PATH="+bin+":"+os.Getenv("PATH"))
+		peer.Env = append(os.Environ(), "KWT_HOME="+home, "PATH="+bin+":"+os.Getenv("PATH"),
+			"KWT_GITHUB_TOKEN=synthetic-github", "KWT_FLEET_TOKEN=synthetic-fleet",
+			"CUSTOM_FLEET=synthetic-custom", "ORDINARY_FIXTURE=preserved",
+			"GIT_DIR="+filepath.Join(primary, ".git"), "GIT_WORK_TREE="+primary)
 		peer.Stdin, peer.Stdout, peer.Stderr = stdin, stdout, stderr
 		err := peer.Run()
 		return peer.ProcessState.ExitCode(), peer.Process != nil, err
@@ -50,7 +58,7 @@ func TestExecOnPeer(t *testing.T) {
 	data := []byte{0, 1, 255, '\n'}
 	cmd.SetIn(bytes.NewReader(data))
 	argv := []string{"", "a b", "'quote\"", "$(id)", ";|&", "\xff"}
-	args := []string{"--on", "devbox", "widget:feature", "--", "sh", "-c", `cat >stdin.bin; printf '%s\0' "$@"; exit 17`, "sh"}
+	args := []string{"--on", "devbox", "widget:feature", "--", "sh", "-c", `cat >stdin.bin; printf '%s|%s|%s|%s|%s|%s' "${KWT_GITHUB_TOKEN-unset}" "${KWT_FLEET_TOKEN-unset}" "${CUSTOM_FLEET-unset}" "${GIT_DIR-unset}" "${GIT_WORK_TREE-unset}" "$ORDINARY_FIXTURE" >env.txt; printf '%s\0' "$@"; exit 17`, "sh"}
 	err = runExec(cmd, append(args, argv...))
 	var status *sshClientExitError
 	require.ErrorAs(t, err, &status, stderr.String())
@@ -59,5 +67,8 @@ func TestExecOnPeer(t *testing.T) {
 	saved, err := os.ReadFile(filepath.Join(checkout, "stdin.bin"))
 	require.NoError(t, err)
 	require.Equal(t, data, saved)
+	env, err := os.ReadFile(filepath.Join(checkout, "env.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "unset|unset|unset|unset|unset|preserved", string(env))
 	require.EqualValues(t, 1, control.releases.Load())
 }

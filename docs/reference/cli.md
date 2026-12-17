@@ -138,6 +138,9 @@ There is no file transfer, creation, setup or picker. You cannot combine
 The encoded request is limited to 16 KiB and is visible in process listings.
 Send secrets and large inputs on stdin. The command's output and exit code
 pass through. If the host lacks the helper, kwt reports the failure once.
+The host strips `KWT_GITHUB_TOKEN`, `KWT_FLEET_TOKEN`, the globally configured
+fleet token variable and Git repository routing variables from the command's
+environment.
 Disconnecting the client does not guarantee that the host process exits.
 
 `kwt exec --temp [--rev REV] [--keep] -- command [args...]` runs the command
