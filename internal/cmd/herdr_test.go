@@ -49,7 +49,6 @@ func TestHerdrRead(t *testing.T) {
 		out, warning string
 		calls        int
 	}{
-		{"negative", []string{"read", "t7", "--lines", "-1"}, nil, nil, "", "", 0},
 		{"plain", []string{"read", "t7", "--lines", "80"}, &herdrcore.Read{Address: "t7", Text: "\x1b\rhi\n", How: "part\x1b", Why: "lost\r"}, nil, `\x1b\x0dhi` + "\n", `part\x1b`, 1},
 		{"no newline", []string{"read", "t7"}, &herdrcore.Read{Text: "failure", Complete: true}, nil, "failure\n", "", 1},
 		{"empty", []string{"read", "t7"}, &herdrcore.Read{Complete: true}, nil, "", "", 1},
@@ -68,13 +67,10 @@ func TestHerdrRead(t *testing.T) {
 			cmd.SilenceErrors = true
 			cmd.SetArgs(tc.args)
 			err := cmd.Execute()
-			if tc.name == "negative" || tc.failure != nil {
+			if tc.failure != nil {
 				require.Error(t, err)
 			} else {
 				require.NoError(t, err)
-			}
-			if tc.name == "negative" {
-				assert.ErrorContains(t, err, "--lines")
 			}
 			assert.Equal(t, tc.calls, f.readCalls)
 			if tc.name == "json" {

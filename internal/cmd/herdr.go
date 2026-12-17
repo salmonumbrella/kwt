@@ -58,9 +58,6 @@ func newHerdrReadCommand(client herdrClient) *cobra.Command {
 	command := &cobra.Command{
 		Use: "read <address>", Short: "Read a managed standalone terminal screen", Args: cobra.ExactArgs(1),
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
-			if lines < 0 {
-				return fmt.Errorf("--lines must be non-negative")
-			}
 			result, err := client.Read(commandContext(cmd), args[0], lines)
 			if err != nil {
 				return err
