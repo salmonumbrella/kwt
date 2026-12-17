@@ -37,12 +37,6 @@ type CopyDecision struct {
 	Reason string `json:"reason"`
 }
 
-// CopyFilesWithGlob copies files into a directory. fs is used for source stat;
-// confined destination writes use the operating system filesystem.
-func CopyFilesWithGlob(fs filesystem.FileSystemInterface, srcRoot, dstRoot string, patterns []string) []error {
-	return writeCopies(srcRoot, dstRoot, planCopies(fs, srcRoot, patterns, map[string]string{}))
-}
-
 func copyFileMatches(srcRoot, pattern string) ([]string, error) {
 	return doublestar.Glob(os.DirFS(srcRoot), pattern)
 }

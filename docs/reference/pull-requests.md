@@ -477,7 +477,7 @@ The registered project path must resolve to that repository's main Git root;
 empty, relative, missing, subdirectory, and linked-worktree paths are rejected
 before target configuration is loaded.
 
-Configured file copies use rooted destination operations and reject symlinks
+Configured file copies use rooted destination operations and reject tracked symlinks
 in the destination path, preventing contributor-controlled checkout entries
 from redirecting writes outside the new worktree. Relative paths in a trusted
 target `.kwt.toml` are resolved against that target repository, never the

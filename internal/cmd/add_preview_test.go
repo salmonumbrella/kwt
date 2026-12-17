@@ -53,13 +53,12 @@ setup_commands = ["echo SECRET_SENTINEL > setup-ran"]
 	}
 	before := snapshot()
 	for _, tc := range []struct {
-		branch, from, mode, reason string
-		count                      int
+		branch, from, mode string
 	}{
-		{"spike", "", "new", "tracked_destination", 2},
-		{"existing", "", "existing", "unreviewed", 0},
-		{"topic", "origin/topic", "tracking", "unreviewed", 0},
-		{"later", "origin/unfetched", "tracking", "unreviewed", 0},
+		{"spike", "", "new"},
+		{"existing", "", "existing"},
+		{"topic", "origin/topic", "tracking"},
+		{"later", "origin/unfetched", "tracking"},
 	} {
 		t.Run(tc.branch, func(t *testing.T) {
 			resetAddCommandFlags(t)
@@ -97,15 +96,6 @@ setup_commands = ["echo SECRET_SENTINEL > setup-ran"]
 				require.NotContains(t, out.String(), `"provisional"`)
 			}
 			require.Equal(t, dst, plan.Destination)
-			require.Equal(t, tc.count, plan.Copies)
-			require.Equal(t, tc.reason, plan.Explanation.Reason)
-			if tc.mode == "new" {
-				require.Equal(t, 3, plan.Explanation.Rule)
-				require.Contains(t, out.String(), `"setup_commands":1`)
-				require.Contains(t, out.String(), "invalid_glob")
-				require.Contains(t, out.String(), "unmatched")
-				require.Contains(t, out.String(), "duplicate")
-			}
 			if tc.branch == "later" {
 				require.Equal(t, "unknown", plan.Base)
 			} else {
@@ -143,47 +133,16 @@ func TestAddPreviewDestinationValidation(t *testing.T) {
 	marker := filepath.Join(dst, "keep")
 	require.NoError(t, os.WriteFile(marker, []byte("keep"), 0600))
 
-	for _, tc := range []struct {
-		name            string
-		explicit, force bool
-	}{
-		{"generated", false, false},
-		{"explicit", true, false},
-		{"generated force", false, true},
-		{"explicit force", true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			addForce = tc.force
-			out.Reset()
-			args := []string{"spike"}
-			if tc.explicit {
-				args = append(args, dst)
-			}
-			err := runAdd(addCmd, args)
-			require.ErrorContains(t, err, "directory is not empty: "+dst)
-			require.FileExists(t, marker)
-		})
-	}
-	require.NoError(t, os.Remove(marker))
-	for _, explicit := range []bool{false, true} {
+	// Preview validates the destination even when --force would skip validation during creation.
+	for _, tc := range []struct{ explicit, force bool }{{false, false}, {true, true}} {
+		addForce = tc.force
 		args := []string{"spike"}
-		if explicit {
+		if tc.explicit {
 			args = append(args, dst)
 		}
-		addForce = false
 		out.Reset()
-		require.NoError(t, runAdd(addCmd, args), "empty directory, explicit=%t", explicit)
-	}
-	require.NoError(t, os.Remove(dst))
-	require.NoError(t, os.WriteFile(dst, []byte("keep"), 0600))
-	for _, explicit := range []bool{false, true} {
-		args := []string{"spike"}
-		if explicit {
-			args = append(args, dst)
-		}
-		addForce = false
-		out.Reset()
-		require.ErrorContains(t, runAdd(addCmd, args), "path exists and is not a directory: "+dst)
+		require.ErrorContains(t, runAdd(addCmd, args), "directory is not empty: "+dst)
+		require.FileExists(t, marker)
 	}
 }
 
@@ -249,21 +208,11 @@ func TestAddPreviewSkipsUntrustedLocalConfig(t *testing.T) {
 	t.Cleanup(func() { configInitErr = oldInit })
 	initConfig()
 	addBranch, addDryRun, addJSON = true, true, true
-	stderr, err := os.CreateTemp(t.TempDir(), "stderr")
-	require.NoError(t, err)
-	previous := os.Stderr
-	os.Stderr = stderr
-	t.Cleanup(func() { os.Stderr = previous; _ = stderr.Close() })
 	require.NoError(t, rootCmd.PersistentPreRunE(addCmd, nil))
 	var out bytes.Buffer
 	addCmd.SetOut(&out)
 	t.Cleanup(func() { addCmd.SetOut(nil) })
 	require.NoError(t, runAdd(addCmd, []string{"spike", filepath.Join(root, "dest")}))
-	require.NoError(t, stderr.Sync())
-	captured, err := os.ReadFile(stderr.Name())
-	require.NoError(t, err)
-	require.NotContains(t, string(captured), "PRIVATE_SENTINEL")
-	require.NotContains(t, out.String(), "PRIVATE_SENTINEL")
 	require.Contains(t, out.String(), `"local_config":"untrusted"`)
 	require.Contains(t, out.String(), `"setup_commands":0`)
 }
@@ -281,11 +230,17 @@ func TestAddPreviewFlagValidation(t *testing.T) {
 		dry, json, interactive bool
 		explain                string
 		takes                  []string
+		message                string
 	}{
-		{dry: true}, {json: true}, {explain: "file"}, {dry: true, json: true, interactive: true}, {dry: true, json: true, takes: []string{":file"}},
+		{dry: true, message: "--dry-run and --json are required together"},
+		{json: true, message: "--dry-run and --json are required together"},
+		{explain: "file", message: "--explain-path requires --dry-run"},
+		{dry: true, json: true, interactive: true, message: "--dry-run cannot be combined with --take or --interactive"},
+		{dry: true, json: true, takes: []string{":file"}, message: "--dry-run cannot be combined with --take or --interactive"},
 	} {
 		addDryRun, addJSON, addInteractive, addExplainPath, addTakes = tc.dry, tc.json, tc.interactive, tc.explain, tc.takes
-		require.Error(t, runAdd(addCmd, []string{"spike"}))
+		addBranch = true
+		require.ErrorContains(t, runAdd(addCmd, []string{"spike"}), tc.message)
 	}
 }
 

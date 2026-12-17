@@ -178,7 +178,7 @@ func TestTakePrivateObjects(t *testing.T) {
 	require.Equal(t, before, after)
 }
 
-func TestTakeCopiesRespectTrackedSymlink(t *testing.T) {
+func TestTakeCopiesFollowTrackedInternalSymlink(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks require privileges")
 	}

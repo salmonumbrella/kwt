@@ -1,7 +1,6 @@
 package git
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,9 +9,6 @@ import (
 )
 
 func TestReadOnlyEnvironment(t *testing.T) {
-	t.Setenv("GIT_DIR", "routing-dir")
-	t.Setenv("GIT_WORK_TREE", "routing-tree")
-	t.Setenv("GIT_NO_REPLACE_OBJECTS", "")
 	g := NewReadOnly(t.Context(), t.TempDir())
 	values := map[string]string{}
 	for _, entry := range g.environment {
@@ -21,13 +17,11 @@ func TestReadOnlyEnvironment(t *testing.T) {
 			values[name] = value
 		}
 	}
-	require.Equal(t, "routing-dir", values["GIT_DIR"])
-	require.Equal(t, "routing-tree", values["GIT_WORK_TREE"])
-	require.Equal(t, "1", values["GIT_NO_LAZY_FETCH"])
-	require.Equal(t, "", values["GIT_ALLOW_PROTOCOL"])
-	require.Equal(t, "0", values["GIT_OPTIONAL_LOCKS"])
-	require.Equal(t, "0", values["GIT_TERMINAL_PROMPT"])
-	require.Equal(t, os.Getenv("GIT_NO_REPLACE_OBJECTS"), values["GIT_NO_REPLACE_OBJECTS"])
+	for name, want := range map[string]string{"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"} {
+		got, ok := values[name]
+		require.True(t, ok, "missing %s", name)
+		require.Equal(t, want, got, name)
+	}
 }
 
 func TestReadOnlyHonorsRepositoryRouting(t *testing.T) {

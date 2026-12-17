@@ -1,3 +1,5 @@
+//go:build darwin || linux
+
 package config
 
 import (
@@ -5,11 +7,21 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/creack/pty"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 )
 
 func TestMergeCwdLocalWithoutPrompt(t *testing.T) {
+	master, terminal, err := pty.Open()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = master.Close(); _ = terminal.Close() })
+	previousStdin := os.Stdin
+	os.Stdin = terminal
+	t.Cleanup(func() { os.Stdin = previousStdin })
+	_, err = master.Write([]byte("yes\n"))
+	require.NoError(t, err)
+	require.True(t, isStdinInteractive())
 	viper.Reset()
 	t.Cleanup(viper.Reset)
 	home, dir := t.TempDir(), t.TempDir()
