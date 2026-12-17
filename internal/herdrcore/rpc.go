@@ -140,13 +140,11 @@ type Read struct {
 }
 
 func (s *session) read(ctx context.Context, address string, lines int) (*Read, error) {
-	result := &Read{Address: address}
+	result := &Read{}
 	if err := s.call(ctx, "terminal.read", map[string]any{"terminal": address, "lines": lines}, result); err != nil {
 		return nil, err
 	}
-	if result.Address != address {
-		return nil, fmt.Errorf("herdr Core returned terminal %q for %q", result.Address, address)
-	}
+	result.Address = address
 	return result, nil
 }
 

@@ -147,6 +147,49 @@ func TestCoreLifecycleIntegration(t *testing.T) {
 	if err != nil || output == nil || !output.Complete || !strings.Contains(output.Text, "core-fixture-ready") {
 		t.Fatalf("finished output %+v: %v", output, err)
 	}
+	live, err := c.Run(t.Context(), RunOptions{Executable: binary, Directory: fixture, Identifier: "read-live", Context: "test", Command: "echo live-fixture-ready; sleep 60"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// The fixture terminal must be stopped even after the test context is canceled.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
+		defer cancel()
+		_ = c.Kill(ctx, live.Address)
+	})
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		output, err = c.Read(t.Context(), live.Address, 0)
+		if err != nil {
+			t.Fatalf("live read: %v", err)
+		}
+		if strings.Contains(output.Text, "live-fixture-ready") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("live output never appeared: %+v", output)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if output.Address != live.Address || strings.Contains(output.Text, "core-fixture-ready") {
+		t.Fatalf("live read included another terminal: %+v", output)
+	}
+	snapshot, err := c.List(t.Context(), true, false)
+	if err != nil || len(snapshot) != 2 {
+		t.Fatalf("live and finished records: %+v: %v", snapshot, err)
+	}
+	foundLive := false
+	for _, terminal := range snapshot {
+		if terminal.Address == live.Address && terminal.State == "live" {
+			foundLive = true
+		}
+	}
+	if !foundLive {
+		t.Fatalf("selected terminal is not live: %+v", snapshot)
+	}
+	if err := c.Kill(t.Context(), live.Address); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Kill(t.Context(), completed.Address); err != nil {
 		t.Fatal(err)
 	}

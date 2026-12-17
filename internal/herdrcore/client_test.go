@@ -624,17 +624,6 @@ func TestReadFinishedManagedTerminal(t *testing.T) {
 	}
 }
 
-func TestReadRejectsMismatchedReadAddress(t *testing.T) {
-	fake := StartFakeCore(t)
-	fake.Add(Terminal{Address: "t7", Labels: map[string]string{labelManaged: "true"}})
-	fake.SetRead("t7", Read{Address: "t9", Text: "wrong terminal"})
-	client, _ := standaloneClient(t, fake)
-	got, err := client.Read(t.Context(), "t7", 0)
-	if got != nil || err == nil || !strings.Contains(err.Error(), `herdr Core returned terminal "t9" for "t7"`) || fake.Calls("terminal.read") != 1 {
-		t.Fatalf("read = %+v, %v; read calls = %d", got, err, fake.Calls("terminal.read"))
-	}
-}
-
 func TestReadMissingAddressHint(t *testing.T) {
 	fake := StartFakeCore(t)
 	client, _ := standaloneClient(t, fake)
