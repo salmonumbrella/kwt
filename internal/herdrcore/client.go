@@ -46,7 +46,6 @@ type Terminal struct {
 	Directory string            `json:"cwd"`
 	State     string            `json:"state"`
 	Keep      bool              `json:"keep"`
-	RM        bool              `json:"rm"`
 	Reason    string            `json:"reason"`
 	CreatedMS int64             `json:"created_ms"`
 	ExitCode  *int              `json:"exit_code,omitempty"`

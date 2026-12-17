@@ -1853,9 +1853,10 @@ replacing `t7` with the address in the error.
 `stop` and `rm` require an exact local address and confirmation unless
 `--force` is supplied. They refuse workspace terminals and pending launches.
 `stop` ends the program and keeps its record readable with `read`, unless it
-was started with `--auto-cleanup`. `rm` removes only a finished record and
-never stops a running program. If a stop has an uncertain outcome, inspect
-the terminal before retrying.
+was started with `--auto-cleanup`. After a successful stop, the command always
+notes that Core removes auto-cleanup records when the program exits. `rm`
+removes only a finished record and never stops a running program. If a stop has
+an uncertain outcome, inspect the terminal before retrying.
 
 `kill` confirms unless `--force` is supplied. `--all` covers kwt-managed local
 terminals, including finished records. Live terminals are killed before their

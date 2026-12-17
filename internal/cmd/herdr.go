@@ -356,11 +356,8 @@ func newHerdrRecordCommand(client herdrClient, action string) *cobra.Command {
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Stopped Core terminal %s (%s: %s)\n", address, stopped.State, stopped.Reason); err != nil {
 				return err
 			}
-			if stopped.RM {
-				_, err = fmt.Fprintln(cmd.OutOrStdout(), "Records started with --auto-cleanup are removed when the program exits")
-				return err
-			}
-			return nil
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), "Records started with --auto-cleanup are removed when the program exits")
+			return err
 		}),
 	}
 	command.Flags().BoolVar(&force, "force", false, "Skip confirmation")

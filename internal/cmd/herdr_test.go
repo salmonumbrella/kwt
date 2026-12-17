@@ -578,19 +578,12 @@ func TestHerdrRecordTargetAndOutputError(t *testing.T) {
 
 func TestHerdrStopRetentionMessage(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
-	for _, tc := range []struct {
-		name       string
-		auto, keep bool
-	}{{"retained", false, false}, {"kept", false, true}, {"auto-cleanup", true, false}} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t7", State: "live", RM: tc.auto, Keep: tc.keep}}}
-			cmd := newHerdrCommand(f)
-			cmd.SetContext(t.Context())
-			var out bytes.Buffer
-			cmd.SetOut(&out)
-			cmd.SetArgs([]string{"stop", "t7", "--force"})
-			require.NoError(t, cmd.Execute())
-			assert.Equal(t, tc.auto, strings.Contains(out.String(), "auto-cleanup"))
-		})
-	}
+	f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t7", State: "live"}}}
+	cmd := newHerdrCommand(f)
+	cmd.SetContext(t.Context())
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"stop", "t7", "--force"})
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, out.String(), "--auto-cleanup")
 }
