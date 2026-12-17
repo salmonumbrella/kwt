@@ -688,6 +688,24 @@ publish the bundle path, patch content, or omitted untracked file names.
 
 `kwt checkpoint list` lists checkpoints newest first, `kwt checkpoint show ID` checks whether the current checkout can use one (and also shows metadata outside a checkout), and `kwt checkpoint drop ID` deletes it. Times are file modification times, so copying a file can change its displayed time. An interrupted save can leave a `save-*.tmp` file in the store; it can be deleted by hand.
 
+Listing reads and checksums every checkpoint, so its time and memory use grow
+with the total size of the saved patches.
+
+To start several agents from the same saved edits, copy the path printed by
+`kwt checkpoint show ID` and import it once per new branch:
+
+```sh
+kwt handoff import --dry-run /path/from/checkpoint-show.kwt
+kwt handoff import /path/from/checkpoint-show.kwt agent-one
+kwt handoff import /path/from/checkpoint-show.kwt agent-two
+kwt handoff import /path/from/checkpoint-show.kwt agent-three
+```
+
+Each import creates a fresh worktree at the checkpoint's base with the saved
+edits unstaged. The checkpoint remains available for reuse. Review each new
+checkout before starting an agent. The project and base requirements described
+under `kwt handoff` apply; local-identity checkpoints follow the rule below.
+
 Save runs its Git commands with a minimal environment, including the registration and status inspections before and after capture. A clean filter that needs another environment variable runs without it. `kwt changes` and other status callers retain their normal environment. This restriction is not a sandbox.
 
 A repository without a canonical origin uses its main repository path as its local identity. A checkpoint with that identity is accepted by a checkout whose main repository is at the same path. The path is the only evidence: moving or renaming the repository makes the check refuse it, while another repository at that path is accepted if it has the base commit and the patch applies. Checkout paths ending in whitespace are unsupported, as elsewhere in kwt.
