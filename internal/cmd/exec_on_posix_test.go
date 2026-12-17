@@ -71,4 +71,11 @@ func TestExecOnPeer(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "unset|unset|unset|unset|unset|preserved", string(env))
 	require.EqualValues(t, 1, control.releases.Load())
+
+	cmd, _, stderr = sshResolveTestCommand()
+	cmd.SetContext(ctx)
+	err = runExec(cmd, []string{"--on", "devbox", "widget:feature", "--", "sh", "-c", "kill -TERM $$"})
+	require.ErrorAs(t, err, &status, stderr.String())
+	require.Equal(t, 143, status.ExitCode(), stderr.String())
+	require.EqualValues(t, 2, control.releases.Load())
 }

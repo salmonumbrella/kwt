@@ -119,17 +119,16 @@ key. Review a new key first with `kwt ssh lease --host-key-policy review HOST`.
 Supply an SSH host alias or hostname only; user and port come from SSH config.
 The command uses the same strict policy as `kwt ssh exec`.
 
-On the host, `kwt projects add <path>` registers a project. Its worktree
-also needs a complete registry entry with the repository, branch, absolute
-path and current generation (the checkout's identity). When creating a new
-checkout, `kwt add --expires <duration> <branch>` is the only command that
-records those fields. Choose the duration: the checkout qualifies only until
-its expiry passes. An already reviewed complete entry without an expiry also
-qualifies. A plain `kwt add` can leave the fields unset. For a checkout from
-an existing branch, inspect its contents first and use `kwt open` on the host
-to record review.
-Opening a checkout cannot fill in missing registry fields for an existing
-checkout; `kwt add --expires` records them only when creating a new checkout.
+On the host, add a network remote to the repository if it has only a local
+identity, then run `kwt projects add <path>` to register the project. The
+checkout needs a complete registry entry with the repository, branch, absolute
+path and current generation. With a canonical network origin,
+`kwt add --expires <duration> <branch>` records these fields when creating a
+new checkout. It qualifies until the expiry passes. An already reviewed complete
+entry without an expiry also qualifies. A plain `kwt add` can leave the fields
+unset, and opening an existing checkout cannot fill them in. For a checkout
+from an existing branch, inspect its contents first and use `kwt open` on the
+host to record review.
 
 Missing, ambiguous, unreviewed, expired and changed checkouts are refused.
 Protected pull-request workspaces are also refused.

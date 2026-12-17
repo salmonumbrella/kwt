@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/service"
 )
@@ -115,13 +116,30 @@ func TestExecOnTarget(t *testing.T) {
 	binary := cachedTestToolBinary(t, "./cmd/kwt", "kwt")
 	primary, checkout := newChangesSubprocessWorktrees(t)
 	generation := ensureTestGeneration(t, primary, checkout)
-	for _, tc := range []string{"reviewed", "no project", "duplicate project", "missing", "unreviewed", "wrong generation", "no generation", "duplicate checkout", "wrong branch", "detached", "provisional", "other clone", "expired", "wrong name", "prefix only", "missing repository"} {
+	for _, tc := range []string{"reviewed", "no project", "duplicate project", "missing", "unreviewed", "wrong generation", "no generation", "duplicate checkout", "wrong branch", "detached", "provisional", "other clone", "expired", "wrong name", "prefix only", "missing repository", "local identity", "case match", "case duplicate", "protected"} {
 		t.Run(tc, func(t *testing.T) {
 			home := newChangesSubprocessHome(t, primary)
 			entry := registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: checkout, Generation: generation}
 			reg, err := registry.NewAt(home)
 			require.NoError(t, err)
 			switch tc {
+			case "local identity":
+				configPath := filepath.Join(home, "config.toml")
+				data, err := os.ReadFile(configPath)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(configPath, bytes.ReplaceAll(data, []byte("github.com/acme/widget"), []byte("local/widget")), 0600))
+			case "case match":
+				entry.Repository = "github.com/ACME/Widget"
+			case "case duplicate":
+				other := entry
+				other.Repository = "github.com/ACME/Widget"
+				other.Path = t.TempDir()
+				require.NoError(t, reg.Register(&other))
+			case "protected":
+				require.NoError(t, pullrequest.NewFileStore(filepath.Join(home, "pull-requests.json")).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
+					records["record"] = pullrequest.Provenance{Workspace: pullrequest.Workspace{Path: checkout, Generation: generation}}
+					return nil
+				}))
 			case "no project":
 				require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(validDaemonConfig), 0600))
 			case "duplicate project":
@@ -184,7 +202,7 @@ path=%q
 			cmd.Stderr = &stderr
 			out, err := cmd.Output()
 			require.NotContains(t, stderr.String(), token)
-			if tc == "reviewed" {
+			if tc == "reviewed" || tc == "case match" {
 				require.NoError(t, err, stderr.String())
 				require.Equal(t, checkout, filepath.FromSlash(strings.TrimSpace(string(out))))
 				return
@@ -193,6 +211,14 @@ path=%q
 			require.Empty(t, out)
 			require.NotEmpty(t, stderr.String())
 			switch tc {
+			case "local identity":
+				require.Contains(t, stderr.String(), "remote")
+				require.Contains(t, stderr.String(), "kwt projects add")
+				require.Contains(t, stderr.String(), "kwt add --expires")
+			case "protected":
+				require.Contains(t, stderr.String(), "kwt pr attach")
+			case "case duplicate":
+				require.Contains(t, stderr.String(), "ambiguous")
 			case "no generation":
 				require.Contains(t, stderr.String(), "generation")
 				require.Contains(t, stderr.String(), "kwt add --expires")
@@ -237,6 +263,7 @@ func TestExecOnRejectsDuplicateAtStart(t *testing.T) {
 	target, err := resolveExecOnTarget(snapshot.Config, "widget", "feature")
 	require.NoError(t, err)
 	entry.Path = t.TempDir()
+	entry.Repository = "github.com/ACME/Widget"
 	entry.UnreviewedRemoteSource = true
 	require.NoError(t, reg.Register(&entry))
 	err = target.start(t.Context(), func(string) error { t.Fatal("started with ambiguous selection"); return nil })

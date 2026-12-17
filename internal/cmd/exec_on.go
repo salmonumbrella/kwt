@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -19,6 +20,7 @@ import (
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/registry"
 	repositoryurl "go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/pkg/models"
@@ -128,8 +130,21 @@ func runExecOnPeer(cmd *cobra.Command, args []string) error {
 		child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return child.Start()
 	})
-	if err == nil {
-		err = child.Wait()
+	if child != nil && child.Process != nil {
+		waitErr := child.Wait()
+		if err != nil {
+			if waitErr != nil {
+				// A guard failure must remain a normal command failure, even if the child failed.
+				err = errors.Join(err, fmt.Errorf("child process: %v", waitErr))
+			}
+			return err
+		}
+		err = waitErr
+	}
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			err = &signalExitError{code: 128 + int(status.Signal()), cause: err}
+		}
 	}
 	var exit interface{ ExitCode() int }
 	if errors.As(err, &exit) {
@@ -160,22 +175,17 @@ func resolveExecOnTarget(cfg *models.Config, project, branch string) (*execOnTar
 	}
 	id, ok := repositoryurl.CanonicalRepositoryIdentity(match.Repository)
 	if !ok {
-		return nil, errors.New("missing project repository identity on host, register it with kwt projects add <path>")
+		return nil, errors.New("missing canonical project repository identity on host. Add a network remote to the repository, then run kwt projects add <path>. Create a new checkout with kwt add --expires <duration> <branch>")
 	}
 	reg, err := registry.New()
 	if err != nil {
 		return nil, err
 	}
-	var found *registry.WorktreeEntry
-	for _, entry := range reg.ListByRepository(id) {
-		if entry.Branch == branch {
-			if found != nil {
-				return nil, errors.New("ambiguous worktree registry entries for project and branch")
-			}
-			found = entry
-		}
+	found, err := selectExecOnEntry(reg, id, branch)
+	if err != nil {
+		return nil, err
 	}
-	const record = "kwt add --expires <duration> <branch> records these fields only for new checkouts; kwt open cannot backfill existing entries"
+	const record = "a canonical network origin is required. kwt add --expires <duration> <branch> records its identity and these fields for new checkouts. kwt open cannot backfill existing entries"
 	switch {
 	case found == nil:
 		return nil, errors.New("missing matching repository and branch in the worktree registry, " + record)
@@ -191,6 +201,24 @@ func resolveExecOnTarget(cfg *models.Config, project, branch string) (*execOnTar
 		return nil, errors.New("unreviewed remote checkout, inspect it on the host before using kwt open to acknowledge it")
 	}
 	return &execOnTarget{main: match.Path, reg: reg, entry: *found, protected: credentials.ProtectedNames(cfg)}, nil
+}
+
+func selectExecOnEntry(reg *registry.Registry, repository, branch string) (*registry.WorktreeEntry, error) {
+	repository, ok := repositoryurl.CanonicalRepositoryIdentity(repository)
+	if !ok {
+		return nil, errors.New("missing canonical repository identity")
+	}
+	var found *registry.WorktreeEntry
+	for _, entry := range reg.List() {
+		id, ok := repositoryurl.CanonicalRepositoryIdentity(entry.Repository)
+		if ok && lifecycle.EqualProjectIdentity(id, repository) && entry.Branch == branch {
+			if found != nil {
+				return nil, errors.New("ambiguous worktree registry entries for project and branch")
+			}
+			found = entry
+		}
+	}
+	return found, nil
 }
 
 func (t *execOnTarget) start(ctx context.Context, start func(string) error) error {
@@ -209,21 +237,19 @@ func (t *execOnTarget) start(ctx context.Context, start func(string) error) erro
 			return errors.New("worktree registry entry changed before remote exec")
 		}
 		// EntryMatches refreshes the registry snapshot before this selection.
-		count := 0
-		for _, entry := range t.reg.ListByRepository(t.entry.Repository) {
-			if entry.Branch == t.entry.Branch {
-				count++
-			}
+		found, err := selectExecOnEntry(t.reg, t.entry.Repository, t.entry.Branch)
+		if err != nil {
+			return err
 		}
-		if count != 1 {
-			return errors.New("ambiguous worktree registry entries for project and branch")
+		if found == nil {
+			return errors.New("worktree registry entry changed before remote exec")
 		}
 		ref, err := s.RunGit(ctx, t.entry.Path, "symbolic-ref", "--quiet", "HEAD")
 		if err != nil || strings.TrimSpace(string(ref)) != "refs/heads/"+t.entry.Branch {
 			return fmt.Errorf("worktree is no longer on branch %q", t.entry.Branch)
 		}
 		if t.entry.IsExpired() {
-			return errors.New("remote worktree registration has expired; kwt add --expires <duration> records only new checkouts, and kwt open cannot backfill existing entries")
+			return errors.New("remote worktree registration has expired. A canonical network origin is required. kwt add --expires <duration> records only new checkouts, and kwt open cannot backfill existing entries")
 		}
 		return start(t.entry.Path)
 	})
