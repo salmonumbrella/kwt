@@ -517,7 +517,6 @@ func TestHerdrStopRemove(t *testing.T) {
 		{"remove confirm", []string{"rm", "t7"}, "y\n", "finished", "Removed Core terminal record: t7", "", 0, 1},
 		{"remove force", []string{"rm", "t7", "--force"}, "", "finished", "Removed Core terminal record: t7", "", 0, 1},
 		{"remove live", []string{"rm", "t7", "--force"}, "", "live", "", "kwt herdr stop t7", 0, 1},
-		{"invalid", []string{"stop", "dev", "--force"}, "", "live", "", "address", 0, 0},
 		{"missing", []string{"rm", "t8", "--force"}, "", "live", "", "no Core terminal at \"t8\"; run kwt herdr list --all", 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

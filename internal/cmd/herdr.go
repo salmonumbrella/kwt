@@ -324,9 +324,6 @@ func newHerdrRecordCommand(client herdrClient, action string) *cobra.Command {
 		Use: action + " <address>", Short: short, Args: cobra.ExactArgs(1),
 		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
 			address := args[0]
-			if !herdrcore.IsAddress(address) {
-				return fmt.Errorf("a local Core terminal address is required")
-			}
 			terminal, err := client.Get(commandContext(cmd), address)
 			if err != nil {
 				return err
