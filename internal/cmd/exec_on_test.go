@@ -223,3 +223,43 @@ func TestExecOnRechecksRegistryAtStart(t *testing.T) {
 	err = target.start(t.Context(), func(string) error { t.Fatal("started after review status changed"); return nil })
 	require.ErrorContains(t, err, "registry entry changed")
 }
+
+func TestExecOnRejectsDuplicateAtStart(t *testing.T) {
+	primary, checkout := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, primary)
+	t.Setenv("KWT_HOME", home)
+	snapshot, err := config.LoadGlobalSnapshot()
+	require.NoError(t, err)
+	reg, err := registry.NewAt(home)
+	require.NoError(t, err)
+	entry := registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: checkout, Generation: ensureTestGeneration(t, primary, checkout)}
+	require.NoError(t, reg.Register(&entry))
+	target, err := resolveExecOnTarget(snapshot.Config, "widget", "feature")
+	require.NoError(t, err)
+	entry.Path = t.TempDir()
+	entry.UnreviewedRemoteSource = true
+	require.NoError(t, reg.Register(&entry))
+	err = target.start(t.Context(), func(string) error { t.Fatal("started with ambiguous selection"); return nil })
+	require.ErrorContains(t, err, "ambiguous")
+}
+
+func TestExecOnRejectsExpiryAtStart(t *testing.T) {
+	primary, checkout := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, primary)
+	t.Setenv("KWT_HOME", home)
+	snapshot, err := config.LoadGlobalSnapshot()
+	require.NoError(t, err)
+	reg, err := registry.NewAt(home)
+	require.NoError(t, err)
+	expiry := time.Now().Add(time.Hour)
+	entry := registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: checkout, Generation: ensureTestGeneration(t, primary, checkout), ExpiresAt: &expiry}
+	require.NoError(t, reg.Register(&entry))
+	target, err := resolveExecOnTarget(snapshot.Config, "widget", "feature")
+	require.NoError(t, err)
+	// Advance the fixture's deadline without waiting for wall-clock time.
+	past := time.Now().Add(-time.Hour)
+	target.entry.ExpiresAt = &past
+	require.NoError(t, reg.Register(&target.entry))
+	err = target.start(t.Context(), func(string) error { t.Fatal("started after expiry"); return nil })
+	require.ErrorContains(t, err, "expired")
+}

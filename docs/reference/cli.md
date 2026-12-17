@@ -116,22 +116,29 @@ can map to the target root. You cannot combine `--relative` with `--temp`.
 of one existing checkout on the SSH host. Both names must match exactly.
 The host needs kwt on its non-interactive shell's PATH and a known SSH host
 key. Review a new key first with `kwt ssh lease --host-key-policy review HOST`.
-The command uses the host you name and the same strict policy as `kwt ssh exec`.
+Supply an SSH host alias or hostname only; user and port come from SSH config.
+The command uses the same strict policy as `kwt ssh exec`.
 
 On the host, `kwt projects add <path>` registers a project. Its worktree
 also needs a complete registry entry with the repository, branch, absolute
 path and current generation (the checkout's identity). When creating a new
-checkout, `kwt add --expires 7d feature` records those fields. A plain
-`kwt add` can leave them unset. For a checkout from an existing branch,
-inspect its contents first and use `kwt open` on the host to record review.
-Opening a checkout does not fill in missing registry fields.
+checkout, `kwt add --expires <duration> <branch>` is the only command that
+records those fields. Choose the duration: the checkout qualifies only until
+its expiry passes. An already reviewed complete entry without an expiry also
+qualifies. A plain `kwt add` can leave the fields unset. For a checkout from
+an existing branch, inspect its contents first and use `kwt open` on the host
+to record review.
+Opening a checkout cannot fill in missing registry fields for an existing
+checkout; `kwt add --expires` records them only when creating a new checkout.
 
 Missing, ambiguous, unreviewed, expired and changed checkouts are refused.
+Protected pull-request workspaces are also refused.
 There is no file transfer, creation, setup or picker. You cannot combine
 `--on` with `--global`, `--relative`, `--stay` or `--temp`.
 The encoded request is limited to 16 KiB and is visible in process listings.
 Send secrets and large inputs on stdin. The command's output and exit code
 pass through. If the host lacks the helper, kwt reports the failure once.
+Disconnecting the client does not guarantee that the host process exits.
 
 `kwt exec --temp [--rev REV] [--keep] -- command [args...]` runs the command
 at the root of a private, detached Git worktree. It resolves `REV` once

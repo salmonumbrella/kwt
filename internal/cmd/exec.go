@@ -12,7 +12,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
-	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/discovery"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/worktree"
@@ -105,7 +104,6 @@ func init() {
 type execArgs struct {
 	pattern     string
 	on          string
-	remote      *execOnTarget
 	temp, keep  bool
 	relative    bool
 	rev         string
@@ -319,7 +317,7 @@ func selectGlobalExecWorktree(ctx context.Context, cfg *models.Config, pattern s
 	return selected, nil
 }
 
-func startExecInDirectory(ctx context.Context, target *models.Worktree, args *execArgs, command func(string) *exec.Cmd) (*exec.Cmd, error) {
+func startExecInDirectory(ctx context.Context, target *models.Worktree, relative bool, command func(string) *exec.Cmd) (*exec.Cmd, error) {
 	var cmd *exec.Cmd
 	start := func(dir string) error {
 		candidate := command(dir)
@@ -329,11 +327,7 @@ func startExecInDirectory(ctx context.Context, target *models.Worktree, args *ex
 		cmd = candidate
 		return nil
 	}
-	if args.remote != nil {
-		err := args.remote.start(ctx, start)
-		return cmd, err
-	}
-	if !args.relative {
+	if !relative {
 		if err := start(target.Path); err != nil {
 			return nil, err
 		}
@@ -409,14 +403,11 @@ func execSubdir(root, dir string) (string, string, error) {
 }
 
 func executeInWorktree(ctx context.Context, target *models.Worktree, args *execArgs) error {
-	cmd, startErr := startExecInDirectory(ctx, target, args, func(dir string) *exec.Cmd {
+	cmd, startErr := startExecInDirectory(ctx, target, args.relative, func(dir string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, args.commandArgs[0], args.commandArgs[1:]...)
 		cmd.Dir = dir
 		cmd.Env = os.Environ()
-		if args.remote != nil {
-			cmd.Env = credentials.StripEnvironment(git.WithoutRepositoryBindings(cmd.Env), args.remote.protected)
-		}
-		if args.relative || args.remote != nil {
+		if args.relative {
 			cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)
 		}
 		cmd.Stdin = os.Stdin
@@ -441,7 +432,7 @@ func executeInWorktree(ctx context.Context, target *models.Worktree, args *execA
 
 	if args.stay {
 		// Revalidate after the child, which may have replaced the checkout.
-		shell, shellErr := startExecInDirectory(ctx, target, args, func(dir string) *exec.Cmd {
+		shell, shellErr := startExecInDirectory(ctx, target, args.relative, func(dir string) *exec.Cmd {
 			cmd := shellCommand(ctx, dir)
 			if args.relative {
 				cmd.Env = updateEnvVar(cmd.Env, "PWD", dir)

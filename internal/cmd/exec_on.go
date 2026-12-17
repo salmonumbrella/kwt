@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -114,11 +116,21 @@ func runExecOnPeer(cmd *cobra.Command, args []string) error {
 	if err := rejectProtectedWorkspaceOpen(ctx, target.entry.Path, target.entry.Generation); err != nil {
 		return err
 	}
-	parsed := &execArgs{remote: target}
+	var argv []string
 	for _, arg := range r.Argv {
-		parsed.commandArgs = append(parsed.commandArgs, string(arg))
+		argv = append(argv, string(arg))
 	}
-	err = executeInWorktree(ctx, &models.Worktree{Path: target.entry.Path}, parsed)
+	var child *exec.Cmd
+	err = target.start(ctx, func(dir string) error {
+		child = exec.CommandContext(ctx, argv[0], argv[1:]...)
+		child.Dir = dir
+		child.Env = updateEnvVar(credentials.StripEnvironment(git.WithoutRepositoryBindings(os.Environ()), target.protected), "PWD", dir)
+		child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+		return child.Start()
+	})
+	if err == nil {
+		err = child.Wait()
+	}
 	var exit interface{ ExitCode() int }
 	if errors.As(err, &exit) {
 		cmd.Root().SilenceErrors = true
@@ -163,7 +175,7 @@ func resolveExecOnTarget(cfg *models.Config, project, branch string) (*execOnTar
 			found = entry
 		}
 	}
-	const record = "kwt add --expires 7d <branch> records these fields when creating a checkout on the host"
+	const record = "kwt add --expires <duration> <branch> records these fields only for new checkouts; kwt open cannot backfill existing entries"
 	switch {
 	case found == nil:
 		return nil, errors.New("missing matching repository and branch in the worktree registry, " + record)
@@ -171,8 +183,10 @@ func resolveExecOnTarget(cfg *models.Config, project, branch string) (*execOnTar
 		return nil, errors.New("missing absolute registry path, " + record)
 	case found.Generation == "":
 		return nil, errors.New("missing registry generation, " + record)
-	case found.CreationToken != "" || found.IsExpired():
-		return nil, errors.New("remote worktree creation is incomplete or its registration has expired")
+	case found.CreationToken != "":
+		return nil, errors.New("remote worktree creation is provisional")
+	case found.IsExpired():
+		return nil, errors.New("remote worktree registration has expired; " + record)
 	case found.UnreviewedRemoteSource:
 		return nil, errors.New("unreviewed remote checkout, inspect it on the host before using kwt open to acknowledge it")
 	}
@@ -194,9 +208,22 @@ func (t *execOnTarget) start(ctx context.Context, start func(string) error) erro
 		if !matches {
 			return errors.New("worktree registry entry changed before remote exec")
 		}
+		// EntryMatches refreshes the registry snapshot before this selection.
+		count := 0
+		for _, entry := range t.reg.ListByRepository(t.entry.Repository) {
+			if entry.Branch == t.entry.Branch {
+				count++
+			}
+		}
+		if count != 1 {
+			return errors.New("ambiguous worktree registry entries for project and branch")
+		}
 		ref, err := s.RunGit(ctx, t.entry.Path, "symbolic-ref", "--quiet", "HEAD")
 		if err != nil || strings.TrimSpace(string(ref)) != "refs/heads/"+t.entry.Branch {
 			return fmt.Errorf("worktree is no longer on branch %q", t.entry.Branch)
+		}
+		if t.entry.IsExpired() {
+			return errors.New("remote worktree registration has expired; kwt add --expires <duration> records only new checkouts, and kwt open cannot backfill existing entries")
 		}
 		return start(t.entry.Path)
 	})
