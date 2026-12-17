@@ -143,9 +143,9 @@ func TestCoreLifecycleIntegration(t *testing.T) {
 	if *finished[0].ExitCode != 23 {
 		t.Fatalf("finished command exit code: got %d, want 23", *finished[0].ExitCode)
 	}
-	output, err := hcCLI("read", "--lines", "0", "--", completed.Address)
-	if err != nil || !strings.Contains(string(output), "core-fixture-ready") {
-		t.Fatalf("finished output %q: %v", output, err)
+	output, err := c.Read(t.Context(), completed.Address, 0)
+	if err != nil || output == nil || !output.Complete || !strings.Contains(output.Text, "core-fixture-ready") {
+		t.Fatalf("finished output %+v: %v", output, err)
 	}
 	if err := c.Kill(t.Context(), completed.Address); err != nil {
 		t.Fatal(err)
@@ -190,6 +190,9 @@ func TestCoreLifecycleIntegration(t *testing.T) {
 	sessions, err = c.List(t.Context(), true, false)
 	if err != nil || len(sessions) != 0 {
 		t.Fatalf("automatic cleanup list %+v: %v", sessions, err)
+	}
+	if got, err := c.Read(t.Context(), automatic.Address, 0); got != nil || !IsKind(err, "not_found") {
+		t.Fatalf("read auto-cleaned terminal: %+v: %v", got, err)
 	}
 
 	// A workspace on the pinned socket: one launch, its layout command typed

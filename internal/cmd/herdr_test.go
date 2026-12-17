@@ -28,6 +28,66 @@ type fakeHerdrClient struct {
 	renameID      string
 	err           error
 	watch         func(context.Context, bool, bool, func([]herdrcore.Terminal) error) error
+	readResult    *herdrcore.Read
+	readCalls     int
+	readLines     int
+}
+
+func (f *fakeHerdrClient) Read(_ context.Context, _ string, lines int) (*herdrcore.Read, error) {
+	f.readCalls++
+	f.readLines = lines
+	return f.readResult, f.err
+}
+
+func TestHerdrRead(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	for _, tc := range []struct {
+		name         string
+		args         []string
+		result       *herdrcore.Read
+		failure      error
+		out, warning string
+		calls        int
+	}{
+		{"negative", []string{"read", "t7", "--lines", "-1"}, nil, nil, "", "", 0},
+		{"plain", []string{"read", "t7", "--lines", "80"}, &herdrcore.Read{Address: "t7", Text: "\x1b\rhi\n", How: "part\x1b", Why: "lost\r"}, nil, `\x1b\x0dhi` + "\n", `part\x1b`, 1},
+		{"json", []string{"read", "t7", "--json"}, &herdrcore.Read{Address: "t7", Text: "\x1b\r", How: "screen", Complete: false, Why: "lost"}, nil, `{"address":"t7","text":"\u001b\r","how":"screen","complete":false,"why":"lost"}`, "lost", 1},
+		{"error", []string{"read", "t7"}, nil, errors.New("gone"), "", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeHerdrClient{readResult: tc.result, err: tc.failure}
+			cmd := newHerdrCommand(f)
+			var out, stderr bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&stderr)
+			cmd.SetContext(t.Context())
+			cmd.SilenceUsage = true
+			cmd.SilenceErrors = true
+			cmd.SetArgs(tc.args)
+			err := cmd.Execute()
+			if tc.name == "negative" || tc.failure != nil {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			if tc.name == "negative" {
+				assert.ErrorContains(t, err, "--lines")
+			}
+			assert.Equal(t, tc.calls, f.readCalls)
+			if tc.name == "json" {
+				assert.JSONEq(t, tc.out, out.String())
+			} else {
+				assert.Equal(t, tc.out, out.String())
+			}
+			if tc.warning != "" {
+				assert.Contains(t, stderr.String(), tc.warning)
+			}
+			if tc.name == "plain" {
+				assert.Equal(t, 80, f.readLines)
+				assert.Contains(t, stderr.String(), `lost\x0d`)
+			}
+		})
+	}
 }
 
 func (f *fakeHerdrClient) Run(ctx context.Context, opts herdrcore.RunOptions) (*herdrcore.Terminal, error) {

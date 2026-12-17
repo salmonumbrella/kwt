@@ -370,7 +370,11 @@ func (c *Client) Attach(ctx context.Context, address string) error {
 			return err
 		}
 		if terminal.State != "live" {
-			return fmt.Errorf("terminal is finished; inspect its output with 'hc read %s'", address)
+			command := "kwt herdr read"
+			if ReservedContext(terminal.Context()) {
+				command = "hc read"
+			}
+			return fmt.Errorf("terminal is finished; inspect its output with '%s %s'", command, address)
 		}
 		return terminal.CheckAttach()
 	})
@@ -378,6 +382,35 @@ func (c *Client) Attach(ctx context.Context, address string) error {
 		return err
 	}
 	return c.attach(ctx, strippedEnvironment(nil), address)
+}
+
+// Read returns the screen of an exact, managed standalone terminal.
+func (c *Client) Read(ctx context.Context, address string, lines int) (*Read, error) {
+	if lines < 0 {
+		return nil, fmt.Errorf("lines must be non-negative")
+	}
+	if !IsAddress(address) {
+		return nil, fmt.Errorf("a local Core terminal address is required")
+	}
+	var result *Read
+	err := c.do(ctx, nil, func(s *session) error {
+		terminal, err := getManaged(ctx, s, address)
+		if err != nil {
+			return err
+		}
+		if ReservedContext(terminal.Context()) {
+			return fmt.Errorf("workspace terminals cannot be read with kwt herdr read")
+		}
+		if err := terminal.checkLaunch(); err != nil {
+			return err
+		}
+		result, err = s.read(ctx, address, lines)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read Core terminal %s: %w", address, err)
+	}
+	return result, nil
 }
 
 // Rename changes only a kwt-managed terminal's identifier label. Core's

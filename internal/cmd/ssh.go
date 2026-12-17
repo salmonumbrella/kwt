@@ -816,12 +816,12 @@ func writeSSHFailureRecord(cmd *cobra.Command, prefix string, err error, emitJSO
 		"kwt %s: %s: %s\n",
 		prefix,
 		typed.Code,
-		sshDiagnosticForTerminal(typed.Message),
+		escapeTerminalControls(typed.Message),
 	)
 	return errors.Join(&commandFailure{descriptor: typed.Descriptor, exitCode: exitCode}, err)
 }
 
-func sshDiagnosticForTerminal(message string) string {
+func escapeTerminalControls(message string) string {
 	var output strings.Builder
 	for _, character := range message {
 		switch {

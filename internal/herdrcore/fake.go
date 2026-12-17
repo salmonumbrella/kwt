@@ -28,6 +28,7 @@ type TestingT interface {
 // methods kwt uses on a Unix socket, with Core's naming and removal rules.
 type FakeCore struct {
 	dropKill    atomic.Bool
+	dropRead    atomic.Bool
 	mu          sync.Mutex
 	socket      string
 	listener    net.Listener
@@ -39,7 +40,37 @@ type FakeCore struct {
 	sent        []string
 	subs        map[net.Conn]struct{}
 	beforeList  func(call int)
+	reads       map[string]Read
+	aliases     map[string]string
+	readLines   []int
 	wg          sync.WaitGroup
+}
+
+// SetRead sets the screen returned for an address.
+func (f *FakeCore) SetRead(address string, result Read) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.reads == nil {
+		f.reads = map[string]Read{}
+	}
+	f.reads[address] = result
+}
+
+// Alias makes Core resolve a selector to a different address.
+func (f *FakeCore) Alias(requested, actual string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.aliases == nil {
+		f.aliases = map[string]string{}
+	}
+	f.aliases[requested] = actual
+}
+
+// ReadLines returns the requested history counts.
+func (f *FakeCore) ReadLines() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.readLines)
 }
 
 // StartFakeCore serves a fake Core until the test ends. The socket lives in a
@@ -232,7 +263,7 @@ func (f *FakeCore) serve(connection net.Conn) {
 			return
 		}
 		result, failure := f.handle(request.Method, request.Params)
-		if request.Method == "terminal.kill" && f.dropKill.Load() {
+		if (request.Method == "terminal.kill" && f.dropKill.Load()) || (request.Method == "terminal.read" && f.dropRead.Load()) {
 			return
 		}
 		reply := map[string]any{"jsonrpc": "2.0", "id": request.ID}
@@ -275,6 +306,7 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 		Cwd      string            `json:"cwd"`
 		Name     string            `json:"name"`
 		Keep     bool              `json:"keep"`
+		Lines    int               `json:"lines"`
 	}
 	if len(raw) > 0 && json.Unmarshal(raw, &params) != nil {
 		return nil, &RPCError{Message: "invalid params", Kind: "invalid_params"}
@@ -305,10 +337,24 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 		}
 		return map[string]any{"terminals": terminals, "hidden_finished": 0, "machines": []any{}}, nil
 	case "terminal.get":
-		if t := f.find(params.Terminal); t != nil {
+		address := params.Terminal
+		if alias, ok := f.aliases[address]; ok {
+			address = alias
+		}
+		if t := f.find(address); t != nil {
 			return *t, nil
 		}
 		return nil, notFound
+	case "terminal.read":
+		address := params.Terminal
+		if alias, ok := f.aliases[address]; ok {
+			address = alias
+		}
+		if f.find(address) == nil {
+			return nil, notFound
+		}
+		f.readLines = append(f.readLines, params.Lines)
+		return f.reads[address], nil
 	case "terminal.run":
 		if params.Name != "" && slices.ContainsFunc(f.terminals, func(t Terminal) bool { return t.Name == params.Name && t.State == "live" }) {
 			return nil, &RPCError{Message: fmt.Sprintf("a live terminal is already named %q", params.Name), Kind: "name_taken"}

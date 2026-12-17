@@ -613,6 +613,102 @@ func TestAttachRefusesFinishedTerminal(t *testing.T) {
 	}
 }
 
+func TestReadFinishedManagedTerminal(t *testing.T) {
+	fake := StartFakeCore(t)
+	fake.Add(Terminal{Address: "t7", State: "finished", Labels: map[string]string{labelManaged: "true"}})
+	fake.SetRead("t7", Read{Text: "failure\n", How: "screen", Complete: true})
+	client, _ := standaloneClient(t, fake)
+	got, err := client.Read(t.Context(), "t7", 0)
+	if err != nil || got == nil || got.Address != "t7" || got.Text != "failure\n" || !got.Complete {
+		t.Fatalf("finished read = %+v, %v", got, err)
+	}
+}
+
+func TestReadSafetyAndErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, address, context, reason string
+		managed, alias                 bool
+	}{
+		{"unmanaged", "t7", "", "", false, false},
+		{"workspace", "t7", ContextWorkspace, "", true, false},
+		{"protected", "t7", ContextProtectedWorkspace, "", true, false},
+		{"pending", "t7", "run", "spawn_pending", true, false},
+		{"alias", "t9", "run", "", true, true},
+		{"stale", "t7", "run", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			labels := map[string]string{labelContext: tc.context, labelIdentifier: "build-t70"}
+			if tc.managed {
+				labels[labelManaged] = "true"
+			}
+			stored := "t7"
+			if tc.name == "stale" {
+				stored = "t70"
+			}
+			fake.Add(Terminal{Address: stored, State: "finished", Reason: tc.reason, Labels: labels})
+			if tc.alias {
+				fake.Alias(tc.address, "t7")
+			}
+			client, _ := standaloneClient(t, fake)
+			got, err := client.Read(t.Context(), tc.address, 0)
+			if err == nil || got != nil || fake.Calls("terminal.read") != 0 {
+				t.Fatalf("read = %+v, %v; calls %d", got, err, fake.Calls("terminal.read"))
+			}
+			if tc.name == "stale" && !IsKind(err, "not_found") {
+				t.Fatalf("not_found lost: %v", err)
+			}
+		})
+	}
+	fake := StartFakeCore(t)
+	fake.Add(Terminal{Address: "t7", Labels: map[string]string{labelManaged: "true"}})
+	fake.SetRead("t7", Read{Text: "\x1b\rraw", How: "partial", Why: "missing", Complete: false})
+	client, _ := standaloneClient(t, fake)
+	for _, lines := range []int{0, 80} {
+		got, err := client.Read(t.Context(), "t7", lines)
+		if err != nil || got.Text != "\x1b\rraw" || got.How != "partial" || got.Why != "missing" || got.Complete {
+			t.Fatalf("read = %+v, %v", got, err)
+		}
+	}
+	if !slices.Equal(fake.ReadLines(), []int{0, 80}) {
+		t.Fatalf("lines = %v", fake.ReadLines())
+	}
+	before := fake.Calls("hello")
+	for _, arg := range []struct {
+		address string
+		lines   int
+	}{{"dev", 0}, {"machine/t7", 0}, {"t7", -1}} {
+		if got, err := client.Read(t.Context(), arg.address, arg.lines); err == nil || got != nil {
+			t.Fatalf("invalid read = %+v, %v", got, err)
+		}
+	}
+	if fake.Calls("hello") != before {
+		t.Fatal("invalid input connected to Core")
+	}
+	fake.Fail("terminal.read", &RPCError{Message: "gone", Kind: "not_found"})
+	if got, err := client.Read(t.Context(), "t7", 0); got != nil || !IsKind(err, "not_found") || strings.Contains(err.Error(), "raw") {
+		t.Fatalf("read failure = %+v, %v", got, err)
+	}
+	fake.Fail("terminal.read", nil)
+	fake.dropRead.Store(true)
+	if got, err := client.Read(t.Context(), "t7", 0); got != nil || err == nil {
+		t.Fatalf("lost reply = %+v, %v", got, err)
+	}
+}
+
+func TestAttachFinishedReadHint(t *testing.T) {
+	for _, tc := range []struct{ context, hint string }{{"run", "kwt herdr read t7"}, {ContextWorkspace, "hc read t7"}, {ContextProtectedWorkspace, "hc read t7"}} {
+		t.Run(tc.context, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			fake.Add(Terminal{Address: "t7", State: "finished", Labels: map[string]string{labelManaged: "true", labelContext: tc.context}})
+			client, _ := standaloneClient(t, fake)
+			if err := client.Attach(t.Context(), "t7"); err == nil || !strings.Contains(err.Error(), tc.hint) {
+				t.Fatalf("hint: %v", err)
+			}
+		})
+	}
+}
+
 func TestStrippedEnvironmentRemovesCredentials(t *testing.T) {
 	t.Setenv("KWT_GITHUB_TOKEN", "synthetic-builtin")
 	t.Setenv("CUSTOM_TOKEN", "synthetic-custom")
