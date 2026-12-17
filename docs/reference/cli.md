@@ -1780,7 +1780,7 @@ Requires the Herdr Core CLI, `hc`, on `PATH`; this is separate from the older
 `herdr` multiplexer. Commands operate on the current local Core session. By
 default, `list` shows only terminals carrying `kwt.managed=true`; pass
 `--include-unmanaged` to include personal local terminals started outside kwt.
-Remote terminals are always excluded. `attach` and `kill` never act on
+Remote terminals are always excluded. `read`, `attach`, `stop`, `rm`, `kill`, and `rename` never act on
 unmanaged terminals. kwt does not install Core or change its settings.
 
 ```sh
@@ -1788,6 +1788,8 @@ kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach] 
 kwt herdr list [--all] [--include-unmanaged] [--json | --csv] [--watch]
 kwt herdr read <address> [--lines N] [--json]
 kwt herdr attach [--pattern] <address-or-pattern>
+kwt herdr stop <address> [--force]
+kwt herdr rm <address> [--force]
 kwt herdr kill [[--pattern] <address-or-pattern> | --all] [--force]
 kwt herdr rename [--pattern] <address-or-pattern> -- <identifier>
 ```
@@ -1847,6 +1849,13 @@ If Core reports a pending launch, `attach` and `kill` leave the terminal alone.
 The process can still start. `kwt herdr attach t7` checks `t7` directly even
 when it is absent from the live list. Check the address again with `hc get t7`,
 replacing `t7` with the address in the error.
+
+`stop` and `rm` require an exact local address and confirmation unless
+`--force` is supplied. They refuse workspace terminals and pending launches.
+`stop` ends the program and keeps its record readable with `read`, unless it
+was started with `--auto-cleanup`. `rm` removes only a finished record and
+never stops a running program. If a stop has an uncertain outcome, inspect
+the terminal before retrying.
 
 `kill` confirms unless `--force` is supplied. `--all` covers kwt-managed local
 terminals, including finished records. Live terminals are killed before their

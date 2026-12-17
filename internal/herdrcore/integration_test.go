@@ -164,7 +164,15 @@ func TestCoreLifecycleIntegration(t *testing.T) {
 	if err != nil || output == nil || output.Address != live.Address || !strings.Contains(output.Text, "live-fixture-ready") || strings.Contains(output.Text, "core-fixture-ready") {
 		t.Fatalf("live read included unexpected output: %+v: %v", output, err)
 	}
-	if err := c.Kill(t.Context(), live.Address); err != nil {
+	stopped, already, err := c.Stop(t.Context(), live.Address)
+	if err != nil || already || stopped.State != "finished" {
+		t.Fatalf("stop live terminal: %+v, already=%v: %v", stopped, already, err)
+	}
+	output, err = c.Read(t.Context(), live.Address, 0)
+	if err != nil || !strings.Contains(output.Text, "live-fixture-ready") {
+		t.Fatalf("read stopped terminal: %+v: %v", output, err)
+	}
+	if err := c.Remove(t.Context(), live.Address); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Kill(t.Context(), completed.Address); err != nil {
