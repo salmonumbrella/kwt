@@ -228,10 +228,12 @@ resolved as paths beneath that repository.
 
 For normal new-branch creation, the first matching rule claims each file; later
 rules do not retry it. Copies refuse tracked symlinks, file ancestors,
-directories and submodules, and writes cannot escape the checkout. Use
+directories and submodules, and source reads and destination writes cannot escape
+their roots. A destination symlink introduced after planning can still be
+followed if it stays inside the checkout. Use
 [`kwt add --dry-run --json`](cli.md#kwt-add-and-kwt-branches) to inspect the
 copy and setup decisions first. The preview does not support `--take`, whose
-copies follow their own confined rules.
+copies use the same destination policy.
 
 With `kwt add -b --take`, a `copy_files` match that overlaps a selected path
 and exists in the selected snapshot or HEAD stops creation. Ignored, untracked

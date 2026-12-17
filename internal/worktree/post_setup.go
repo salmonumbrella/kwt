@@ -24,14 +24,6 @@ func (m *Manager) runPostWorktreeSetup(ctx context.Context, branch, worktreePath
 // runPostWorktreeSetupWithExecutor is the test seam for runPostWorktreeSetup.
 // It returns the SetupResult slice so tests can assert on per-command outcomes.
 func (m *Manager) runPostWorktreeSetupWithExecutor(ctx context.Context, executor Executor, branch, worktreePath string) []SetupResult {
-	return m.runPostWorktreeSetupWithExecutorAndCopies(ctx, executor, branch, worktreePath, nil)
-}
-
-func (m *Manager) runPostWorktreeSetupWithCopies(ctx context.Context, branch, worktreePath string, copies []string) {
-	m.runPostWorktreeSetupWithExecutorAndCopies(ctx, command.NewStandardExecutor(), branch, worktreePath, &copies)
-}
-
-func (m *Manager) runPostWorktreeSetupWithExecutorAndCopies(ctx context.Context, executor Executor, branch, worktreePath string, copies *[]string) []SetupResult {
 	if len(m.config.RepositorySettings) == 0 {
 		return nil
 	}
@@ -47,12 +39,7 @@ func (m *Manager) runPostWorktreeSetupWithExecutorAndCopies(ctx context.Context,
 		return nil
 	}
 
-	var copyErrors []error
-	if copies == nil {
-		copyErrors = m.copyFilesInCheckout(ctx, repoRoot, worktreePath, repoSetting.CopyFiles)
-	} else {
-		copyErrors = copyFileMatchesInRoot(repoRoot, worktreePath, *copies)
-	}
+	copyErrors := m.copyFilesInCheckout(ctx, repoRoot, worktreePath, repoSetting.CopyFiles)
 	for _, err := range copyErrors {
 		fmt.Fprintf(os.Stderr, "[kwt] file copy error: %v\n", err)
 	}

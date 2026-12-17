@@ -178,13 +178,24 @@ func TestTakePrivateObjects(t *testing.T) {
 	require.Equal(t, before, after)
 }
 
-func TestTakeCopyMatchesFrozen(t *testing.T) {
+func TestTakeCopiesRespectTrackedSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require privileges")
+	}
 	r := NewTestRepository(t)
-	require.NoError(t, os.WriteFile(filepath.Join(r.Path, "new.env"), []byte("late"), 0644))
-	dst := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(r.Path, "target"), []byte("tracked"), 0644))
+	require.NoError(t, os.Symlink("target", filepath.Join(r.Path, "local.env")))
+	require.NoError(t, r.run("add", "target", "local.env"))
+	require.NoError(t, r.run("commit", "-m", "tracked link"))
+	require.NoError(t, os.WriteFile(filepath.Join(r.Path, "target"), []byte("local"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(r.Path, "takefile"), []byte("selected"), 0644))
+	dst := filepath.Join(t.TempDir(), "dst")
 	m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"*.env"}}}})
-	m.runPostWorktreeSetupWithCopies(t.Context(), "branch", dst, nil)
-	require.NoFileExists(t, filepath.Join(dst, "new.env"))
+	_, err := m.Create(t.Context(), CreateOptions{Branch: "take", Path: dst, NewBranch: true, Takes: []string{".:takefile"}})
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(dst, "target"))
+	require.NoError(t, err)
+	require.Equal(t, "tracked", string(data))
 }
 
 func TestTakeLargeSelection(t *testing.T) {

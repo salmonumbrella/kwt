@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -39,12 +40,12 @@ type Preview struct {
 }
 
 func treeEntries(g *git.Git, rev string) (map[string]string, error) {
-	data, err := g.RunBytesWithEnvironment(nil, "ls-tree", "-r", "-t", "-z", rev)
-	if err != nil {
+	var data bytes.Buffer
+	if err := g.RunToWriterWithEnvironment(&data, nil, "ls-tree", "-r", "-t", "-z", rev); err != nil {
 		return nil, err
 	}
 	entries := map[string]string{}
-	for _, record := range strings.Split(string(data), "\x00") {
+	for _, record := range strings.Split(data.String(), "\x00") {
 		if record == "" {
 			continue
 		}
@@ -101,6 +102,11 @@ func (m *Manager) Preview(ctx context.Context, opts CreateOptions, explain strin
 		return p, err
 	}
 	if opts.NewBranch {
+		if opts.Source == "" {
+			if _, err := g.RunCommand("show-ref", "--verify", "--quiet", "refs/heads/"+opts.Branch); err == nil {
+				return p, fmt.Errorf("branch already exists: %s", opts.Branch)
+			}
+		}
 		p.Mode = "new"
 		p.Provisional = true
 		p.Skipped = append(p.Skipped, PreviewSkip{"fetch", "dry_run"})
@@ -132,7 +138,10 @@ func (m *Manager) Preview(ctx context.Context, opts CreateOptions, explain strin
 	if setting != nil && p.Mode == "new" {
 		var tracked map[string]string
 		if p.Base != "unknown" {
-			tracked, _ = treeEntries(g, p.Base)
+			tracked, err = treeEntries(g, p.Base)
+			if err != nil {
+				return p, err
+			}
 		}
 		decisions = planCopies(filesystem.NewStandardFileSystem(), root, setting.CopyFiles, tracked)
 		p.Rules = make([]PreviewRule, len(setting.CopyFiles))

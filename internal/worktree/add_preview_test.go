@@ -1,12 +1,14 @@
 package worktree
 
 import (
+	"fmt"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/filesystem"
 	gitadapter "go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/pkg/models"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -172,4 +174,53 @@ func TestPlanCopiesFailedFirstClaimIsNotRetried(t *testing.T) {
 	require.Len(t, decisions, 2)
 	require.Equal(t, "source_error", decisions[0].Reason)
 	require.Equal(t, "duplicate", decisions[1].Reason)
+}
+
+func TestPreviewRejectsExistingNewBranch(t *testing.T) {
+	repo := NewTestRepository(t)
+	gitOutput(t, repo.Path, "branch", "taken")
+	m := New(gitadapter.NewReadOnly(t.Context(), repo.Path), &models.Config{})
+	_, err := m.Preview(t.Context(), CreateOptions{Branch: "taken", Path: filepath.Join(t.TempDir(), "dst"), NewBranch: true}, "")
+	require.ErrorContains(t, err, "branch already exists: taken")
+}
+
+func TestCopySourceConfinement(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require privileges")
+	}
+	src, dst, outside := t.TempDir(), t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "secret"), []byte("secret"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "inside"), []byte("inside"), 0600))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "secret"), filepath.Join(src, "escape.env")))
+	require.NoError(t, os.Symlink("inside", filepath.Join(src, "internal.env")))
+	decisions := planCopies(filesystem.NewStandardFileSystem(), src, []string{"*.env"}, map[string]string{})
+	require.Equal(t, CopyReasonEscapesRepository, decisions[0].Reason)
+	require.Equal(t, "copy", decisions[1].Action)
+	require.Empty(t, writeCopies(src, dst, decisions[1:]))
+	data, err := os.ReadFile(filepath.Join(dst, "internal.env"))
+	require.NoError(t, err)
+	require.Equal(t, "inside", string(data))
+	require.NoError(t, os.Remove(filepath.Join(src, "internal.env")))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "secret"), filepath.Join(src, "internal.env")))
+	require.NotEmpty(t, writeCopies(src, dst, decisions[1:]))
+	data, err = os.ReadFile(filepath.Join(dst, "internal.env"))
+	require.NoError(t, err)
+	require.Equal(t, "inside", string(data))
+}
+
+func TestTreeEntriesLarge(t *testing.T) {
+	repo := NewTestRepository(t)
+	blob := strings.TrimSpace(gitOutput(t, repo.Path, "rev-parse", "HEAD:README.md"))
+	var input strings.Builder
+	for i := 0; i < 16000; i++ {
+		fmt.Fprintf(&input, "100644 blob %s\tfile-%05d-%s\n", blob, i, strings.Repeat("x", 32))
+	}
+	cmd := exec.CommandContext(t.Context(), "git", "mktree")
+	cmd.Dir = repo.Path
+	cmd.Stdin = strings.NewReader(input.String())
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	entries, err := treeEntries(gitadapter.NewReadOnly(t.Context(), repo.Path), strings.TrimSpace(string(out)))
+	require.NoError(t, err)
+	require.Len(t, entries, 16000)
 }

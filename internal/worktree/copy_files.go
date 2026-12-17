@@ -49,6 +49,10 @@ func copyFileMatches(srcRoot, pattern string) ([]string, error) {
 
 func planCopies(fs filesystem.FileSystemInterface, srcRoot string, patterns []string, tracked map[string]string) []CopyDecision {
 	var decisions []CopyDecision
+	source, rootErr := os.OpenRoot(srcRoot)
+	if rootErr == nil {
+		defer source.Close()
+	}
 	seen := map[string]bool{}
 	for i, pattern := range patterns {
 		matches, err := copyFileMatches(srcRoot, pattern)
@@ -69,6 +73,17 @@ func planCopies(fs filesystem.FileSystemInterface, srcRoot string, patterns []st
 			if err != nil {
 				seen[name] = true
 				decisions = append(decisions, CopyDecision{Rule: i + 1, Path: name, Action: "blocked", Reason: CopyReasonSourceError})
+				continue
+			}
+			if rootErr != nil {
+				seen[name] = true
+				decisions = append(decisions, CopyDecision{Rule: i + 1, Path: name, Action: "blocked", Reason: CopyReasonSourceError})
+				continue
+			}
+			info, err = source.Stat(filepath.FromSlash(name))
+			if err != nil {
+				seen[name] = true
+				decisions = append(decisions, CopyDecision{Rule: i + 1, Path: name, Action: "blocked", Reason: CopyReasonEscapesRepository})
 				continue
 			}
 			if info.IsDir() {
@@ -123,17 +138,22 @@ func writeCopies(srcRoot, dstRoot string, decisions []CopyDecision) []error {
 	return errs
 }
 
-// copyFileMatchesInRoot confines --take copies even if a destination symlink changes after preflight.
+// copyFileMatchesInRoot confines source and destination access after planning.
 func copyFileMatchesInRoot(srcRoot, dstRoot string, matches []string) []error {
 	root, err := os.OpenRoot(dstRoot)
 	if err != nil {
 		return []error{fmt.Errorf("open copy destination %q: %w", dstRoot, err)}
 	}
 	defer root.Close()
+	source, err := os.OpenRoot(srcRoot)
+	if err != nil {
+		return []error{fmt.Errorf("open copy source %q: %w", srcRoot, err)}
+	}
+	defer source.Close()
 	var errs []error
 	for _, relPath := range matches {
 		srcPath := filepath.Join(srcRoot, relPath)
-		info, err := os.Stat(srcPath)
+		info, err := source.Stat(relPath)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("stat %q: %w", srcPath, err))
 			continue
@@ -141,19 +161,19 @@ func copyFileMatchesInRoot(srcRoot, dstRoot string, matches []string) []error {
 		if info.IsDir() {
 			continue
 		}
-		if err := copyFileInRoot(root, srcPath, relPath); err != nil {
+		if err := copyFileInRoot(source, root, srcPath, relPath); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errs
 }
 
-func copyFileInRoot(root *os.Root, srcPath, relPath string) error {
+func copyFileInRoot(source, root *os.Root, srcPath, relPath string) error {
 	if err := root.MkdirAll(filepath.Dir(relPath), 0755); err != nil {
 		return fmt.Errorf("create directory for %q: %w", relPath, err)
 	}
 	return copyFileStream(srcPath, relPath,
-		func() (io.ReadCloser, error) { return os.Open(srcPath) },
+		func() (io.ReadCloser, error) { return source.Open(relPath) },
 		func() (io.WriteCloser, error) {
 			return root.OpenFile(relPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0666)
 		})
