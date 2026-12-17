@@ -137,13 +137,26 @@ func TestExecOnTarget(t *testing.T) {
 	binary := cachedTestToolBinary(t, "./cmd/kwt", "kwt")
 	primary, checkout := newChangesSubprocessWorktrees(t)
 	generation := ensureTestGeneration(t, primary, checkout)
-	for _, tc := range []string{"reviewed", "no project", "duplicate project", "missing", "unreviewed", "wrong generation", "no generation", "wrong branch", "detached", "provisional", "other clone", "expired", "wrong name", "prefix only", "missing repository", "local identity", "case match", "case duplicate", "protected"} {
+	for _, tc := range []string{"reviewed", "no project", "empty project path", "relative project path", "empty worktree path", "relative worktree path", "duplicate project", "missing", "unreviewed", "wrong generation", "no generation", "wrong branch", "detached", "provisional", "other clone", "expired", "wrong name", "prefix only", "missing repository", "local identity", "case match", "case duplicate", "protected"} {
 		t.Run(tc, func(t *testing.T) {
 			home := newChangesSubprocessHome(t, primary)
 			entry := registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: checkout, Generation: generation}
 			reg, err := registry.NewAt(home)
 			require.NoError(t, err)
 			switch tc {
+			case "empty project path", "relative project path":
+				path := ""
+				if tc == "relative project path" {
+					path = "."
+				}
+				home = newChangesSubprocessHome(t, path)
+				reg, err = registry.NewAt(home)
+				require.NoError(t, err)
+			case "empty worktree path":
+				entry.Path = ""
+			case "relative worktree path":
+				entry.Path, err = filepath.Rel(primary, checkout)
+				require.NoError(t, err)
 			case "local identity":
 				configPath := filepath.Join(home, "config.toml")
 				data, err := os.ReadFile(configPath)
@@ -239,6 +252,12 @@ path=%q
 				require.Contains(t, stderr.String(), message)
 			}
 			switch tc {
+			case "empty project path", "relative project path":
+				require.Contains(t, stderr.String(), "project path")
+				require.Contains(t, stderr.String(), "kwt projects add")
+			case "empty worktree path", "relative worktree path":
+				require.Contains(t, stderr.String(), "worktree path")
+				require.Contains(t, stderr.String(), "kwt add --expires")
 			case "local identity":
 				require.Contains(t, stderr.String(), "remote")
 				require.Contains(t, stderr.String(), "kwt projects add")
@@ -273,7 +292,7 @@ func TestExecOnStartRechecks(t *testing.T) {
 			expiry := time.Now().Add(time.Hour)
 			entry := registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: checkout, Generation: ensureTestGeneration(t, primary, checkout), ExpiresAt: &expiry}
 			require.NoError(t, reg.Register(&entry))
-			target, err := resolveExecOnTarget(snapshot.Config, "widget", "feature")
+			target, err := resolveExecOnTarget(snapshot, "widget", "feature")
 			require.NoError(t, err)
 			want := ""
 			switch tc {

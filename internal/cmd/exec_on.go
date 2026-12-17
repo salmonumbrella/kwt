@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -109,7 +110,7 @@ func runExecOnPeer(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	target, err := resolveExecOnTarget(snapshot.Config, r.Project, r.Branch)
+	target, err := resolveExecOnTarget(snapshot, r.Project, r.Branch)
 	if err != nil {
 		return err
 	}
@@ -159,18 +160,23 @@ type execOnTarget struct {
 	protected []string
 }
 
-func resolveExecOnTarget(cfg *models.Config, project, branch string) (*execOnTarget, error) {
+func resolveExecOnTarget(snapshot *config.GlobalSnapshot, project, branch string) (*execOnTarget, error) {
 	var match *models.Project
-	for i := range cfg.Projects {
-		if cfg.Projects[i].Name == project {
+	var persistedPath string
+	for i := range snapshot.Projects {
+		if snapshot.Projects[i].Effective.Name == project {
 			if match != nil {
 				return nil, errors.New("ambiguous registered project name")
 			}
-			match = &cfg.Projects[i]
+			match = &snapshot.Projects[i].Effective
+			persistedPath = snapshot.Projects[i].Persisted.Path
 		}
 	}
 	if match == nil {
 		return nil, errors.New("missing registered project on host, register it with kwt projects add <path>")
+	}
+	if !filepath.IsAbs(persistedPath) || !filepath.IsAbs(match.Path) {
+		return nil, errors.New("project path must be absolute on host; register it with kwt projects add <path>")
 	}
 	id, ok := repositoryurl.CanonicalRepositoryIdentity(match.Repository)
 	if !ok {
@@ -188,6 +194,8 @@ func resolveExecOnTarget(cfg *models.Config, project, branch string) (*execOnTar
 	switch {
 	case found == nil:
 		return nil, errors.New("missing matching repository and branch in the worktree registry, " + record)
+	case !filepath.IsAbs(found.Path):
+		return nil, errors.New("worktree path in the registry must be absolute; " + record)
 	case found.Generation == "":
 		return nil, errors.New("missing registry generation, " + record)
 	case found.CreationToken != "":
@@ -197,7 +205,7 @@ func resolveExecOnTarget(cfg *models.Config, project, branch string) (*execOnTar
 	case found.UnreviewedRemoteSource:
 		return nil, errors.New("unreviewed remote checkout, inspect it on the host before using kwt open to acknowledge it")
 	}
-	return &execOnTarget{main: match.Path, reg: reg, entry: *found, protected: credentials.ProtectedNames(cfg)}, nil
+	return &execOnTarget{main: match.Path, reg: reg, entry: *found, protected: credentials.ProtectedNames(snapshot.Config)}, nil
 }
 
 func selectExecOnEntry(reg *registry.Registry, repository, branch string) (*registry.WorktreeEntry, error) {

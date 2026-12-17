@@ -120,8 +120,9 @@ config. The command uses the same strict policy as `kwt ssh exec`.
 
 On the host, add a network remote to the repository if it has only a local
 identity, then run `kwt projects add <path>` to register the project. The
-checkout needs a complete registry entry with the repository, branch, path
-and current generation. With a canonical network origin,
+project path must be absolute. The checkout needs a complete registry entry
+with the repository, branch, absolute worktree path and current generation.
+With a canonical network origin,
 `kwt add --expires <duration> <branch>` records these fields when creating a
 new checkout. It qualifies until the expiry passes. An already reviewed complete
 entry without an expiry also qualifies. A plain `kwt add` can leave the fields
