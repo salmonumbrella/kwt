@@ -137,6 +137,8 @@ There is no file transfer, creation, setup or picker. You cannot combine
 The encoded request is limited to 16 KiB and is visible in process listings.
 Send secrets and large inputs on stdin. The command's output and exit code
 pass through. If the host lacks the helper, kwt reports the failure once.
+When a helper refusal and a child failure have the same exit code, stderr
+distinguishes them.
 The host strips `KWT_GITHUB_TOKEN`, `KWT_FLEET_TOKEN`, the globally configured
 fleet token variable and Git repository routing variables from the command's
 environment.

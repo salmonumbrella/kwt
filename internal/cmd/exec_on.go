@@ -208,17 +208,24 @@ func selectExecOnEntry(reg *registry.Registry, repository, branch string) (*regi
 	if !ok {
 		return nil, errors.New("missing canonical repository identity")
 	}
+	found, paths := execOnMatches(reg, repository, branch)
+	if len(paths) > 1 {
+		return nil, fmt.Errorf("ambiguous worktree registry entries for project and branch: %s. Inspect kwt doctor and reconcile stale registry entries", strings.Join(paths, ", "))
+	}
+	return found, nil
+}
+
+func execOnMatches(reg *registry.Registry, repository, branch string) (*registry.WorktreeEntry, []string) {
 	var found *registry.WorktreeEntry
+	var paths []string
 	for _, entry := range reg.List() {
 		id, ok := repositoryurl.CanonicalRepositoryIdentity(entry.Repository)
 		if ok && lifecycle.EqualProjectIdentity(id, repository) && entry.Branch == branch {
-			if found != nil {
-				return nil, errors.New("ambiguous worktree registry entries for project and branch")
-			}
 			found = entry
+			paths = append(paths, fmt.Sprintf("%q", entry.Path))
 		}
 	}
-	return found, nil
+	return found, paths
 }
 
 func (t *execOnTarget) start(ctx context.Context, start func(string) error) error {

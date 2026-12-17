@@ -224,16 +224,16 @@ func runExec(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	if parsedArgs.on != "" {
-		return withGracefulSignals(func(cmd *cobra.Command, _ []string) error {
-			return runExecOn(cmd, parsedArgs)
-		})(cmd, args)
-	}
 	if parsedArgs.temp {
 		return runExecTemp(commandContext(cmd), parsedArgs)
 	}
 	if err := requireConfigInitialization(); err != nil {
 		return err
+	}
+	if parsedArgs.on != "" {
+		return withGracefulSignals(func(cmd *cobra.Command, _ []string) error {
+			return runExecOn(cmd, parsedArgs)
+		})(cmd, args)
 	}
 	if err := mergeCwdLocal(); err != nil {
 		return err

@@ -42,6 +42,42 @@ func TestExecOnArgs(t *testing.T) {
 	require.Equal(t, []string{"echo", "--on=box"}, local.commandArgs)
 }
 
+func TestExecOnRejectsConfigInitFailure(t *testing.T) {
+	fake := &fakeSSHLeaseControl{}
+	stubShortSSHLease(t, fake)
+	oldErr, oldClient, oldMerge := configInitErr, runSSHClientProcess, mergeCwdLocal
+	t.Cleanup(func() { configInitErr, runSSHClientProcess, mergeCwdLocal = oldErr, oldClient, oldMerge })
+	configInitErr = errors.New("synthetic config failure")
+	mergeCwdLocal = func() error { t.Fatal("read cwd-local config"); return nil }
+	calls := 0
+	runSSHClientProcess = func(context.Context, string, []string, string, []string, io.Reader, io.Writer, io.Writer) (int, bool, error) {
+		calls++
+		return 0, true, nil
+	}
+	cmd, _, _ := sshResolveTestCommand()
+	cmd.SetContext(t.Context())
+	err := runExec(cmd, []string{"--on", "box", "p:b", "--", "true"})
+	require.ErrorIs(t, err, configInitErr)
+	require.Zero(t, calls)
+}
+
+func TestExecOnAmbiguityListsAllPaths(t *testing.T) {
+	reg, err := registry.NewAt(t.TempDir())
+	require.NoError(t, err)
+	paths := []string{filepath.Join(t.TempDir(), "live"), filepath.Join(t.TempDir(), "missing\ncheckout"), filepath.Join(t.TempDir(), `third "checkout"`)}
+	require.NoError(t, os.Mkdir(paths[0], 0700))
+	for _, path := range paths {
+		require.NoError(t, reg.Register(&registry.WorktreeEntry{Repository: "github.com/acme/widget", Branch: "feature", Path: path}))
+	}
+	_, err = selectExecOnEntry(reg, "github.com/acme/widget", "feature")
+	require.ErrorContains(t, err, "ambiguous")
+	for _, path := range paths {
+		require.Contains(t, err.Error(), fmt.Sprintf("%q", path))
+	}
+	require.Contains(t, err.Error(), "kwt doctor")
+	require.Contains(t, err.Error(), "stale")
+}
+
 type disconnectedExecLease struct{ *fakeSSHLeaseControl }
 
 func (c disconnectedExecLease) Hold(context.Context, string) (io.ReadCloser, error) {
