@@ -120,6 +120,79 @@ setup_commands = ["echo SECRET_SENTINEL > setup-ran"]
 	}
 }
 
+func TestAddPreviewDestinationValidation(t *testing.T) {
+	resetAddCommandFlags(t)
+	root := newShortTUITestRoot(t)
+	repo := newTUITestRepoAt(t, filepath.Join(root, "repo"))
+	t.Chdir(repo)
+	initCommandTestConfig(t, filepath.Join(root, "trees"))
+	runTUITestGit(t, repo, "remote", "add", "origin", "https://github.com/example/widget")
+	old := configInitErr
+	t.Cleanup(func() { configInitErr = old })
+	initConfig()
+	addBranch, addDryRun, addJSON = true, true, true
+	var out bytes.Buffer
+	addCmd.SetOut(&out)
+	t.Cleanup(func() { addCmd.SetOut(nil) })
+	require.NoError(t, runAdd(addCmd, []string{"spike"}))
+	var plan struct{ Destination string }
+	require.NoError(t, json.Unmarshal(out.Bytes(), &plan))
+	dst := plan.Destination
+	require.NotEmpty(t, dst)
+	require.NoError(t, os.MkdirAll(dst, 0755))
+	marker := filepath.Join(dst, "keep")
+	require.NoError(t, os.WriteFile(marker, []byte("keep"), 0600))
+
+	for _, tc := range []struct {
+		name            string
+		explicit, force bool
+	}{
+		{"generated", false, false},
+		{"explicit", true, false},
+		{"generated force", false, true},
+		{"explicit force", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addForce = tc.force
+			out.Reset()
+			args := []string{"spike"}
+			if tc.explicit {
+				args = append(args, dst)
+			}
+			err := runAdd(addCmd, args)
+			if tc.force {
+				require.NoError(t, err)
+				require.NoError(t, json.Unmarshal(out.Bytes(), &plan))
+				require.Equal(t, dst, plan.Destination)
+			} else {
+				require.ErrorContains(t, err, "directory is not empty: "+dst)
+			}
+			require.FileExists(t, marker)
+		})
+	}
+	require.NoError(t, os.Remove(marker))
+	for _, explicit := range []bool{false, true} {
+		args := []string{"spike"}
+		if explicit {
+			args = append(args, dst)
+		}
+		addForce = false
+		out.Reset()
+		require.NoError(t, runAdd(addCmd, args), "empty directory, explicit=%t", explicit)
+	}
+	require.NoError(t, os.Remove(dst))
+	require.NoError(t, os.WriteFile(dst, []byte("keep"), 0600))
+	for _, explicit := range []bool{false, true} {
+		args := []string{"spike"}
+		if explicit {
+			args = append(args, dst)
+		}
+		addForce = false
+		out.Reset()
+		require.ErrorContains(t, runAdd(addCmd, args), "path exists and is not a directory: "+dst)
+	}
+}
+
 func TestAddPreviewTemplateErrorsArePrivate(t *testing.T) {
 	resetAddCommandFlags(t)
 	root := newShortTUITestRoot(t)

@@ -25,6 +25,8 @@ type CreateOptions struct {
 	// HandoffBase creates a new unreviewed branch at an already verified local commit.
 	HandoffBase                             string
 	NewBranch, RequireGeneration, SkipSetup bool
+	// Force permits an occupied destination in a preview, matching the CLI flag.
+	Force bool
 }
 
 // Create keeps naming, registry provenance, and warning-only setup in kwt.

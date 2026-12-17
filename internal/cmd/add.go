@@ -309,7 +309,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			if err != nil {
 				return err
 			}
-			preview, err := worktree.New(previewGit, ctx.Config).Preview(commandContext, worktree.CreateOptions{Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch}, addExplainPath)
+			preview, err := worktree.New(previewGit, ctx.Config).Preview(commandContext, worktree.CreateOptions{Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Force: addForce}, addExplainPath)
 			if err != nil {
 				return err
 			}

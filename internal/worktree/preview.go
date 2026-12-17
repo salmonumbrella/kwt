@@ -93,6 +93,11 @@ func (m *Manager) Preview(ctx context.Context, opts CreateOptions, explain strin
 	if err != nil {
 		return p, err
 	}
+	if !opts.Force {
+		if err := m.ValidateWorktreePath(p.Destination); err != nil {
+			return p, err
+		}
+	}
 	g, ok := m.git.(*git.Git)
 	if !ok {
 		return p, fmt.Errorf("preview requires Git")
