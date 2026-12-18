@@ -2,11 +2,13 @@ package worktree
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -454,8 +456,29 @@ func TestCheckpointApplyNonUTF8Conflict(t *testing.T) {
 	require.NoError(t, repo.run("commit", "-am", "target"))
 	p, err := PreviewApply(t.Context(), repo.Path, cp, "HEAD")
 	require.NoError(t, err)
-	require.Equal(t, "unable", p.Status)
-	require.Equal(t, "merge_failed", p.Reason)
+	require.Equal(t, "conflicted", p.Status)
+	require.Equal(t, []string{`"conflict-\xff"`}, p.Conflicts)
+	require.Equal(t, "go-quoted", p.ConflictPathEncoding)
+}
+
+func TestCheckpointApplyConflictPathEncoding(t *testing.T) {
+	paths, encoding, err := parseConflictPaths([][]byte{[]byte("plain"), {'x', 0xff}, []byte(`"x\xff"`), {'x', 0xff}})
+	require.NoError(t, err)
+	require.Equal(t, "go-quoted", encoding)
+	require.Equal(t, []string{`"\"x\\xff\""`, `"plain"`, `"x\xff"`}, paths)
+	raw, err := json.Marshal(ApplyPreview{Status: "conflicted", Conflicts: paths, ConflictPathEncoding: encoding})
+	require.NoError(t, err)
+	var decoded ApplyPreview
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	require.Equal(t, "conflicted", decoded.Status)
+	require.Equal(t, "go-quoted", decoded.ConflictPathEncoding)
+	name, err := strconv.Unquote(decoded.Conflicts[2])
+	require.NoError(t, err)
+	require.Equal(t, string([]byte{'x', 0xff}), name)
+	paths, encoding, err = parseConflictPaths([][]byte{[]byte("plain")})
+	require.NoError(t, err)
+	require.Equal(t, []string{"plain"}, paths)
+	require.Empty(t, encoding)
 }
 
 func TestCheckpointApplyCaptureEnvironment(t *testing.T) {

@@ -843,8 +843,11 @@ func TestCheckpointApplyCLI(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out, &preview))
 	require.Equal(t, "clean", preview.Status)
 	runTUITestGit(t, root, "commit", "--allow-empty", "-m", "move target")
-	_, _, err = runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", "try-edit", "--expect-target", preview.Target, "--expect-digest", preview.Digest)
+	moved := strings.TrimSpace(runTUITestGitOutput(t, root, "rev-parse", "HEAD"))
+	_, diag, err = runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", "try-edit", "--expect-target", preview.Target, "--expect-digest", preview.Digest)
 	require.ErrorContains(t, err, "exit status")
+	require.Contains(t, string(diag), preview.Target)
+	require.Contains(t, string(diag), moved)
 	require.Empty(t, runTUITestGitOutput(t, root, "branch", "--list", "try-edit"))
 	runTUITestGit(t, root, "reset", "--hard", preview.Target)
 	for _, expectations := range [][]string{{"wrong", preview.Digest}, {preview.Target, "wrong"}} {
@@ -961,7 +964,7 @@ func TestCheckpointApplyPublishesUnreviewedWithoutSetup(t *testing.T) {
 		return out.String(), err
 	}
 	_, err = run("wrong-target", "bad", preview.Digest)
-	require.Error(t, err)
+	require.ErrorContains(t, err, preview.Target)
 	require.Zero(t, calls)
 	require.False(t, tuiTestBranchExists(t, source, "wrong-target"))
 	original, err := os.ReadFile(saved.Path)
@@ -1002,12 +1005,6 @@ func TestCheckpointApplyPublishesUnreviewedWithoutSetup(t *testing.T) {
 	empty, err := worktree.PreviewApply(t.Context(), source, cp, "HEAD")
 	require.NoError(t, err)
 	require.Equal(t, "clean", empty.Status)
-	beforeRefusal = snapshot()
-	_, err = run("empty", empty.Target, preview.Digest)
-	require.ErrorContains(t, err, "already contains")
-	require.Zero(t, calls)
-	require.False(t, tuiTestBranchExists(t, source, "empty"))
-	require.Equal(t, beforeRefusal, snapshot())
 	runTUITestGit(t, source, "reset", "--hard", preview.Target)
 	runTUITestGit(t, source, "checkout", "-b", "conflict-target", cp.Base)
 	require.NoError(t, os.WriteFile(file, []byte("CONFLICT\n2\n3\n4\n5\n6\n7\neight\n"), 0644))
@@ -1135,6 +1132,9 @@ func TestCheckpointApplyReportsOmissionsAndActionableHints(t *testing.T) {
 	}
 	resetFleetCommandDeps(t)
 	source, _ := handoffFixture(t)
+	if runtime.GOOS != "windows" {
+		viper.Set("repository_settings", []models.RepositorySetting{{Repository: "**", SetupUnreviewedCheckouts: true, SetupCommands: []string{"touch SETUP"}}})
+	}
 	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {}
 	file := filepath.Join(source, "README.md")
 	require.NoError(t, os.WriteFile(file, []byte("base\n"), 0644))
@@ -1195,6 +1195,20 @@ func TestCheckpointApplyReportsOmissionsAndActionableHints(t *testing.T) {
 	text, err = run("apply", saved.ID, "--onto", "HEAD", "--check")
 	require.NoError(t, err)
 	require.Contains(t, text, "Status: clean")
-	require.Contains(t, text, "already contains these edits")
-	require.NotContains(t, text, "To create a fork:")
+	require.Contains(t, text, "To create a fork:")
+	raw, err = run("--json", "apply", saved.ID, "--onto", "HEAD", "--check")
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal([]byte(raw), &p))
+	beforeHead := runTUITestGitOutput(t, source, "rev-parse", "HEAD")
+	beforeStatus := runTUITestGitOutput(t, source, "status", "--porcelain=v1")
+	created, err = run("--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", "already-present", "--expect-target", p.Target, "--expect-digest", p.Digest)
+	require.NoError(t, err, created)
+	var emptyResult struct{ Path, Origin string }
+	require.NoError(t, json.Unmarshal([]byte(created), &emptyResult))
+	require.Equal(t, "unreviewed", emptyResult.Origin)
+	require.Equal(t, beforeHead, runTUITestGitOutput(t, emptyResult.Path, "rev-parse", "HEAD"))
+	require.Empty(t, runTUITestGitOutput(t, emptyResult.Path, "status", "--porcelain=v1"))
+	require.Equal(t, beforeHead, runTUITestGitOutput(t, source, "rev-parse", "HEAD"))
+	require.Equal(t, beforeStatus, runTUITestGitOutput(t, source, "status", "--porcelain=v1"))
+	require.NoFileExists(t, filepath.Join(emptyResult.Path, "SETUP"))
 }

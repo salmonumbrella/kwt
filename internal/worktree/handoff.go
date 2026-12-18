@@ -517,6 +517,9 @@ func errContext(err error) error {
 
 // Apply writes unstaged changes only after the caller verifies the checkout.
 func (b *Handoff) Apply(ctx context.Context, dir string) error {
+	if len(b.patch) == 0 {
+		return ctx.Err()
+	}
 	g := git.NewOffline(ctx, dir, nil)
 	if b.expected == nil {
 		return b.apply(g, nil, "--intent-to-add")

@@ -706,9 +706,14 @@ include paths, and an unable result has `reason` and
 local; the check does not fetch or change refs, worktrees, the index, or the
 repository's objects.
 
+If any conflict path is not UTF-8, every path in `conflicts` uses a Go-quoted
+string with byte escapes, and JSON sets `conflict_path_encoding` to `go-quoted`.
+Otherwise conflict paths are ordinary UTF-8 strings.
+
 Use the check's target and digest as the expectations in the second command.
-They pin the target and checkpoint, while the merge is recomputed. A clean,
-nonempty result creates a fresh worktree with unstaged edits; the existing
+They pin the target and checkpoint, while the merge is recomputed. A clean
+result creates a fresh worktree with unstaged edits, or an unchanged worktree
+when the target already contains the edits; the existing
 target and its checkout are unchanged. The new worktree is unreviewed and
 setup does not run. Review it and run any setup yourself; `kwt open` lets you
 acknowledge and open it but does not run setup.

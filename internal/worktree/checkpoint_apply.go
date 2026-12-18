@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -18,19 +19,20 @@ import (
 
 // ApplyPreview describes a merge against a pinned local target.
 type ApplyPreview struct {
-	ID        string   `json:"id"`
-	Status    string   `json:"status"`
-	Reason    string   `json:"reason,omitempty"`
-	Message   string   `json:"message,omitempty"`
-	Digest    string   `json:"digest"`
-	Base      string   `json:"base"`
-	Target    string   `json:"target,omitempty"`
-	Tree      string   `json:"tree,omitempty"`
-	Result    string   `json:"result,omitempty"`
-	Conflicts []string `json:"conflicts,omitempty"`
-	Untracked int      `json:"untracked"`
-	handoff   *Handoff
-	delta     *CheckpointDelta
+	ID                   string   `json:"id"`
+	Status               string   `json:"status"`
+	Reason               string   `json:"reason,omitempty"`
+	Message              string   `json:"message,omitempty"`
+	Digest               string   `json:"digest"`
+	Base                 string   `json:"base"`
+	Target               string   `json:"target,omitempty"`
+	Tree                 string   `json:"tree,omitempty"`
+	Result               string   `json:"result,omitempty"`
+	Conflicts            []string `json:"conflicts,omitempty"`
+	ConflictPathEncoding string   `json:"conflict_path_encoding,omitempty"`
+	Untracked            int      `json:"untracked"`
+	handoff              *Handoff
+	delta                *CheckpointDelta
 }
 
 func (p *ApplyPreview) unable(ctx context.Context, reason string, err error) (*ApplyPreview, error) {
@@ -41,13 +43,13 @@ func (p *ApplyPreview) unable(ctx context.Context, reason string, err error) (*A
 	return p, nil
 }
 
-// Fork returns the verified delta for a clean, nonempty preview.
+// Fork returns the verified delta for a clean preview.
 func (p *ApplyPreview) Fork() (*Handoff, *CheckpointDelta, error) {
 	if p.Status != "clean" {
 		return nil, nil, fmt.Errorf("checkpoint merge is %s: %s %v", p.Status, p.Message, p.Conflicts)
 	}
-	if p.handoff == nil {
-		return nil, nil, errors.New("the target already contains these edits")
+	if p.handoff == nil || p.delta == nil {
+		return nil, nil, errors.New("missing verified checkpoint delta")
 	}
 	return p.handoff, p.delta, nil
 }
@@ -87,13 +89,9 @@ func PreviewApply(ctx context.Context, root string, cp *Checkpoint, onto string)
 	if err != nil {
 		return p.unable(ctx, "merge_failed", err)
 	}
-	objects, err := g.RunCommand("rev-parse", "--git-path", "objects")
+	objects, err := gitPath(g, root, "objects")
 	if err != nil {
 		return p.unable(ctx, "merge_failed", err)
-	}
-	objects = strings.TrimSuffix(objects, "\n")
-	if !filepath.IsAbs(objects) {
-		objects = filepath.Join(root, objects)
 	}
 	dir, err := os.MkdirTemp("", "kwt-apply-")
 	if err != nil {
@@ -167,33 +165,52 @@ func PreviewApply(ctx context.Context, root string, cp *Checkpoint, onto string)
 	}
 	if code == 1 {
 		p.Status = "conflicted"
-		seen := map[string]bool{}
-		for _, name := range records[1 : len(records)-1] {
-			if len(name) == 0 || !utf8.Valid(name) {
-				return p.unable(ctx, "merge_failed", errors.New("invalid conflict path"))
-			}
-			seen[string(name)] = true
+		p.Conflicts, p.ConflictPathEncoding, err = parseConflictPaths(records[1 : len(records)-1])
+		if err != nil {
+			return p.unable(ctx, "merge_failed", err)
 		}
-		for name := range seen {
-			p.Conflicts = append(p.Conflicts, name)
-		}
-		sort.Strings(p.Conflicts)
 		return p, nil
 	}
 	patch, err := handoffDiff(ctx, g, p.Target, p.Result, env)
 	if err != nil {
 		return p.unable(ctx, "merge_failed", err)
 	}
+	b := &Handoff{Version: 1, Project: cp.Project, Label: cp.Label, Base: p.Target, Size: len(patch), patch: patch}
+	delta := &CheckpointDelta{}
 	if len(patch) != 0 {
-		b := &Handoff{Version: 1, Project: cp.Project, Label: cp.Label, Base: p.Target, Size: len(patch), patch: patch}
-		delta, e := b.CheckFork(ctx, root)
-		if e != nil {
-			return p.unable(ctx, "merge_failed", e)
+		delta, err = b.CheckFork(ctx, root)
+		if err != nil {
+			return p.unable(ctx, "merge_failed", err)
 		}
-		p.handoff, p.delta = b, delta
 	}
+	p.handoff, p.delta = b, delta
 	p.Status = "clean"
 	return p, nil
+}
+
+// Quote every path if any path is not UTF-8, so the encoding is unambiguous.
+func parseConflictPaths(records [][]byte) ([]string, string, error) {
+	seen := map[string]bool{}
+	quoted := false
+	for _, name := range records {
+		if len(name) == 0 {
+			return nil, "", errors.New("invalid conflict path")
+		}
+		quoted = quoted || !utf8.Valid(name)
+		seen[string(name)] = true
+	}
+	paths := make([]string, 0, len(seen))
+	for name := range seen {
+		paths = append(paths, name)
+	}
+	sort.Strings(paths)
+	if quoted {
+		for i, name := range paths {
+			paths[i] = strconv.QuoteToASCII(name)
+		}
+		return paths, "go-quoted", nil
+	}
+	return paths, "", nil
 }
 
 type mergeSettings struct{ flags, options []string }

@@ -63,8 +63,6 @@ func newCheckpointApplyCommand(jsonOutput *bool) *cobra.Command {
 			}
 			if _, _, forkErr := p.Fork(); forkErr == nil {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "To create a fork: kwt checkpoint apply %s --onto %s --new-branch NAME --expect-target %s --expect-digest %s\n", shellQuoteFork(args[0]), shellQuoteFork(onto), shellQuoteFork(p.Target), shellQuoteFork(p.Digest))
-			} else if p.Status == "clean" {
-				_, err = fmt.Fprintln(cmd.OutOrStdout(), forkErr)
 			}
 			return err
 		}
@@ -121,7 +119,10 @@ func applyCheckpoint(ctx context.Context, root, dir, id, onto, branch, target, d
 			return err
 		}
 		if p.Target != target {
-			return fmt.Errorf("target changed or unavailable since preview: %s %s", p.Reason, p.Message)
+			if p.Target == "" {
+				return fmt.Errorf("cannot verify target since preview: %s: %s", p.Reason, p.Message)
+			}
+			return fmt.Errorf("target changed since preview: expected %s, now %s", target, p.Target)
 		}
 		b, delta, err := p.Fork()
 		if err != nil {
