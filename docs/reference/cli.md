@@ -649,6 +649,39 @@ and session guard together.
 and direct the user through `kwt pr attach`.
 `created_at` and `generation` are populated in both local and `-g` mode.
 
+## `kwt handoff`
+
+To move unfinished work without pushing a commit, run
+`kwt handoff export ../edits.kwt` in the source checkout. Copy the new file
+privately to the other machine. In a checkout of the same project, run
+
+```sh
+kwt handoff import --dry-run ../edits.kwt
+kwt handoff import ../edits.kwt carry
+```
+
+Both checkouts need an `origin` identifying the same repository and the exact
+base commit must already exist locally. The dry run checks the patch against
+that commit in a private Git index. The second command creates a new branch
+named `carry` at that base in a fresh, unreviewed worktree. It skips setup and
+leaves the edits unstaged. New files have intent-to-add index entries so they
+remain visible to later exports. Review the checkout
+before starting a session. Existing checkouts keep their edits. If the import is
+killed, remove the new worktree with `kwt remove` and import again.
+
+Export saves the net change from HEAD for tracked regular files, including
+binary edits, executable bits (subject to Git’s `core.fileMode` setting) and deletions. It lists omitted non-ignored
+untracked files. It cannot preserve staging boundaries or carry conflicts,
+symlink changes or submodule changes. Export also refuses index entries marked
+assume-unchanged or skip-worktree, which can hide edits. The patch limit is 64 MiB.
+Portable paths cannot contain colons or backslashes. Export refuses to overwrite a file.
+
+The bundle contains sensitive patch data. The SHA-256 checksum detects
+corruption. It cannot authenticate a sender. Only import bundles you trust.
+kwt never sends the bundle to the sync hub. After a successful import, if fleet
+sync is enabled, kwt publishes the usual worktree metadata only; it does not
+publish the bundle path, patch content, or omitted untracked file names.
+
 ## `kwt changes`
 
 ```sh
