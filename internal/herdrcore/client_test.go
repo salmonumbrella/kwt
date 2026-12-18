@@ -918,3 +918,92 @@ func TestGetManagedExact(t *testing.T) {
 		t.Errorf("get failure: %v", err)
 	}
 }
+
+func TestSendGuardedRPC(t *testing.T) {
+	for _, tc := range []struct{ name, reply, want string }{
+		{"success", `{"result":{"turn":4,"status":"idle","started":null}}`, ""},
+		{"changed", `{"error":{"code":-32000,"message":"status changed","data":{"kind":"status_mismatch"}}}`, "status_mismatch"},
+		{"missing status", `{"error":{"code":-32000,"message":"no status","data":{"kind":"status_mismatch"}}}`, "status_mismatch"},
+		{"unsupported guard", `{"error":{"code":-32602,"message":"invalid guard","data":{"kind":"invalid_params"}}}`, "invalid_params"},
+		{"blocked", `{"error":{"code":-32000,"message":"blocked","data":{"kind":"blocked"}}}`, "blocked"},
+		{"lost", "", "inspect the terminal before retrying"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clientConn, peer := net.Pipe()
+			requests := make(chan map[string]any, 3)
+			go func() {
+				defer peer.Close()
+				scan := bufio.NewScanner(peer)
+				for scan.Scan() {
+					var request map[string]any
+					_ = json.Unmarshal(scan.Bytes(), &request)
+					requests <- request
+					id := int(request["id"].(float64))
+					switch request["method"] {
+					case "hello":
+						fmt.Fprintf(peer, `{"id":%d,"result":{"generation":1}}`+"\n", id)
+					case "terminal.get":
+						status := `,"status":{"state":"idle"}`
+						if tc.name == "missing status" {
+							status = ""
+						}
+						fmt.Fprintf(peer, `{"id":%d,"result":{"address":"t7","state":"live","labels":{"kwt.managed":"true"}%s}}`+"\n", id, status)
+					case "terminal.send":
+						if tc.reply != "" {
+							fmt.Fprintf(peer, `{"id":%d,%s`+"\n", id, tc.reply[1:])
+						}
+						return
+					}
+				}
+			}()
+			client := &Client{connect: func(ctx context.Context, _ []string) (*session, error) {
+				return newSession(ctx, clientConn, clientConn, clientConn.Close)
+			}}
+			result, err := client.Send(t.Context(), "t7", "idle", "-secret")
+			<-requests
+			<-requests
+			request := <-requests
+			params := request["params"].(map[string]any)
+			if request["method"] != "terminal.send" || params["terminal"] != "t7" || params["if"] != "idle" || params["text"] != "-secret" || params["force"] != nil {
+				t.Fatalf("request: %#v", request)
+			}
+			if tc.want == "" {
+				if err != nil || result.Address != "t7" || result.Turn != 4 || result.Status == nil || *result.Status != "idle" || result.Started != nil {
+					t.Fatalf("result: %+v, %v", result, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "-secret") {
+				t.Fatalf("error: %v", err)
+			}
+		})
+	}
+}
+
+func TestSendRejectsUnsafeTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		terminal                   Terminal
+		address, expected, message string
+	}{
+		{"unmanaged", Terminal{State: "live"}, "t7", "idle", "hello"},
+		{"workspace", Terminal{State: "live", Labels: map[string]string{labelManaged: "true", labelContext: ContextWorkspace}}, "t7", "idle", "hello"},
+		{"protected", Terminal{State: "live", Labels: map[string]string{labelManaged: "true", labelContext: ContextProtectedWorkspace}}, "t7", "idle", "hello"},
+		{"pending", Terminal{State: "finished", Reason: "spawn_pending", Labels: map[string]string{labelManaged: "true"}}, "t7", "idle", "hello"},
+		{"finished", Terminal{State: "finished", Labels: map[string]string{labelManaged: "true"}}, "t7", "idle", "hello"},
+		{"remote", Terminal{}, "host/t7", "idle", "hello"},
+		{"guard", Terminal{}, "t7", "", "hello"},
+		{"control", Terminal{}, "t7", "idle", "hi\x1b[1m"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			tc.terminal.Address = "t7"
+			fake.Add(tc.terminal)
+			client, _ := standaloneClient(t, fake)
+			if _, err := client.Send(t.Context(), tc.address, tc.expected, tc.message); err == nil {
+				t.Fatal("expected refusal")
+			}
+			if fake.Calls("terminal.send") != 0 {
+				t.Fatal("sent to unsafe target")
+			}
+		})
+	}
+}
