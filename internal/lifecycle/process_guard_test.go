@@ -101,3 +101,25 @@ func TestClassifyRemovalErrorReportsIndeterminateProcessInspection(t *testing.T)
 	typed := service.AsError(err)
 	assert.Equal(t, "process_working_directory_indeterminate", typed.Details["reason"])
 }
+
+func TestProcessSnapshotReusesObservationsForDifferentWorktrees(t *testing.T) {
+	candidate := &countingWorktreeProcess{fakeWorktreeProcess: fakeWorktreeProcess{processID: 42, workingDirectory: "/worktrees/first/subdir"}}
+	snapshot, err := snapshotWorktreeProcesses(t.Context(), []worktreeProcess{candidate})
+	require.NoError(t, err)
+
+	var inUse *worktreeProcessConditionError
+	require.ErrorAs(t, snapshot.reject("/worktrees/first"), &inUse)
+	require.Equal(t, []int32{42}, inUse.pids)
+	require.NoError(t, snapshot.reject("/worktrees/second"))
+	require.Equal(t, 1, candidate.reads)
+}
+
+type countingWorktreeProcess struct {
+	fakeWorktreeProcess
+	reads int
+}
+
+func (p *countingWorktreeProcess) CwdWithContext(ctx context.Context) (string, error) {
+	p.reads++
+	return p.fakeWorktreeProcess.CwdWithContext(ctx)
+}

@@ -6,6 +6,8 @@ const SchemaVersion = 2
 type Reason string
 
 const (
+	TemporaryRunActive          Reason = "temporary_run_active"
+	TemporaryRunRetained        Reason = "temporary_run_retained"
 	Removed                     Reason = "removed"
 	WouldRemove                 Reason = "would_remove"
 	MissingGeneration           Reason = "missing_generation"
@@ -84,7 +86,7 @@ func (r *Report) Finalize() {
 func (r Report) ExitCode() int {
 	for _, outcome := range r.Outcomes {
 		switch outcome.Reason {
-		case Removed, WouldRemove, WouldRequireConfirmation, ConfirmationDeclined, NoAssociatedPR, PRNotMerged:
+		case Removed, WouldRemove, WouldRequireConfirmation, ConfirmationDeclined, NoAssociatedPR, PRNotMerged, TemporaryRunActive, TemporaryRunRetained:
 			continue
 		default:
 			return 1

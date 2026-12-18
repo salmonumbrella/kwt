@@ -13,6 +13,7 @@ const SchemaVersion = 1
 type FindingCode string
 
 const (
+	InterruptedTemporaryRun    FindingCode = "interrupted_temporary_run"
 	BrokenWorktreeBacklink     FindingCode = "broken_worktree_backlink"
 	AmbiguousWorktreeBacklink  FindingCode = "ambiguous_worktree_backlink"
 	MissingWorktreeDirectory   FindingCode = "missing_worktree_directory"

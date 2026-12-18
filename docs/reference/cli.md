@@ -17,7 +17,7 @@ their own [automation contract](pull-requests.md).
 
 kwt requires Git 2.20 or newer. `kwt pr import` and `kwt exec --temp` require
 Git 2.42.0 or newer on macOS and Linux, or Git for Windows 2.53.0.windows.3 or
-newer. `kwt doctor` and the `kwt prune --expired` or `--merged` policies require
+newer. `kwt doctor` and the `kwt prune --expired`, `--merged`, or `--temporary` policies require
 Git 2.31 or newer:
 maintenance inventory relies on `git worktree list --expire`, and structural
 repair uses `git worktree repair`.
@@ -126,9 +126,10 @@ or HEAD moved or attached to a branch. It prints the retained path to
 stderr without changing the command’s exit status. Inspect it before removing
 it with `git worktree remove <path>`.
 kwt never deletes a branch during this cleanup. A crash or SIGKILL can leave a
-registered checkout; inspect it, then run `git worktree remove --force <path>`
-to remove it. If Git left it locked while initializing, unlock it first with
-`git worktree unlock <path>`.
+registered checkout. `kwt doctor` reports interrupted runs, and
+`kwt prune --temporary --dry-run` previews recovery. `kwt prune --temporary` removes only
+checkouts that pass its safety checks. Checkouts created before recovery leases
+were introduced must still be inspected and removed by hand.
 
 `kwt daemon start` replaces a compatible running daemon only when the invoking
 build is provably newer and `daemon.auto_restart` is `"newer"`. `kwt daemon
@@ -1361,7 +1362,20 @@ kwt prune --expired
 kwt prune --expired --force
 kwt prune --merged --dry-run
 kwt prune --merged
+kwt prune --temporary --dry-run --json
+kwt prune --temporary
 ```
+
+`--temporary` recovers interrupted `exec --temp` runs using private leases in
+`$KWT_HOME/temporary-runs/`. It skips active processes, locked, attached, changed
+or dirty checkouts, including ignored files. It also skips retained runs and
+unknown identities. A running or exited run whose child identity kwt never
+recorded is left for manual inspection, whether or not its checkout still
+exists. Review the reported path and reason before manual cleanup. This policy
+never deletes branches and does not accept `--force`. `doctor` and recovery check the
+recorded child, the runner's process group (on Unix), and process working
+directories. They cannot detect a descendant that left the runner's process
+group and uses the checkout only through absolute paths.
 
 `--expired` evaluates registered expiration times. An expired entry whose path
 is already absent reports `doctor_required` and points to `kwt doctor --fix`;

@@ -308,6 +308,7 @@ func doctorHumanEvidence(finding maintenance.Finding) []string {
 
 func doctorPresentation(code maintenance.FindingCode) doctorFindingPresentation {
 	presentations := map[maintenance.FindingCode]doctorFindingPresentation{
+		maintenance.InterruptedTemporaryRun:    {Rank: 55, Title: "Interrupted temporary run", Known: true},
 		maintenance.ProjectPathMoved:           {Rank: 10, Title: "Project moved", Action: "Update the registration to the verified repository path.", Known: true},
 		maintenance.StaleProjectRegistration:   {Rank: 20, Title: "Stale project registration", Action: "Remove the confirmed stale project registration.", Known: true},
 		maintenance.BrokenWorktreeBacklink:     {Rank: 30, Title: "Outdated worktree backlink", Action: "Repair the verified worktree backlink.", Known: true},

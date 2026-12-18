@@ -264,6 +264,9 @@ func (s *Scope) validateRemovalConditions(ctx context.Context, path string, entr
 	if conditions.Head != "" && entry.Head != conditions.Head {
 		return &ConditionError{Reason: ReasonHeadChanged, Path: path}
 	}
+	if conditions.RequireDetached && !entry.Detached {
+		return &ConditionError{Reason: ReasonBranchChanged, Path: path}
+	}
 	if conditions.Branch != "" && entry.Branch != conditions.Branch {
 		return &ConditionError{Reason: ReasonBranchChanged, Path: path}
 	}

@@ -42,6 +42,9 @@ var (
 	) (maintenance.Report, error) {
 		inspector := maintenance.NewInspector(cfg, entries, registrations)
 		inspector.CreationActive = creationActive
+		inspector.TemporaryRuns = func(ctx context.Context) (map[string][]maintenance.Finding, error) {
+			return temporaryDoctorFindings(ctx, cfg)
+		}
 		return inspector.Inspect(ctx)
 	}
 	doctorApplyFixes = func(

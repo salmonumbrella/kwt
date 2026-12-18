@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/worktree"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 func runExecTemp(ctx context.Context, args *execArgs) error {
@@ -33,7 +34,7 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 	}
 	created := make(chan acquisition, 1)
 	go func() {
-		checkout, err := worktree.CreateTemporary(acquire, git.NewForInventory(acquire, "", protected), args.rev)
+		checkout, err := worktree.CreateTemporary(acquire, git.NewForInventory(acquire, "", protected), args.rev, args.keep)
 		created <- acquisition{checkout, err}
 	}()
 	var result acquisition
@@ -59,6 +60,12 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 		defer cancel()
 		if err := checkout.Discard(cleanup); err != nil {
 			fmt.Fprintln(os.Stderr, err)
+			var condition *shared.ConditionError
+			if errors.Is(err, worktree.ErrTemporaryAttached) || (errors.As(err, &condition) && condition.Reason == shared.ReasonHeadChanged) {
+				if markErr := checkout.MarkRetained(); markErr != nil {
+					fmt.Fprintln(os.Stderr, "record retained temporary checkout:", markErr)
+				}
+			}
 		}
 	}()
 
@@ -74,8 +81,14 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 	child.Dir = checkout.Path()
 	child.Env = credentials.StripEnvironment(git.WithoutRepositoryBindings(child.Environ()), protected)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := checkout.SetState("running", temporaryRunnerGroup()); err != nil {
+		return fmt.Errorf("record temporary run: %w", err)
+	}
 	if err := child.Start(); err != nil {
 		return err
+	}
+	if err := checkout.SetChild(ctx, int32(child.Process.Pid)); err != nil {
+		fmt.Fprintln(os.Stderr, "record temporary child:", err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- child.Wait() }()
@@ -86,6 +99,9 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 				_ = child.Process.Signal(sig)
 			}
 		case err := <-done:
+			if stateErr := checkout.SetState("exited", temporaryRunnerGroup()); stateErr != nil {
+				fmt.Fprintln(os.Stderr, "record temporary exit:", stateErr)
+			}
 			if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 				if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 					return &signalExitError{code: 128 + int(status.Signal()), cause: err}

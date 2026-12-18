@@ -46,11 +46,12 @@ var (
 )
 
 var (
-	pruneExpired bool
-	pruneMerged  bool
-	pruneDryRun  bool
-	pruneForce   bool
-	pruneJSON    bool
+	pruneTemporary bool
+	pruneExpired   bool
+	pruneMerged    bool
+	pruneDryRun    bool
+	pruneForce     bool
+	pruneJSON      bool
 )
 
 var pruneCmd = &cobra.Command{
@@ -58,8 +59,8 @@ var pruneCmd = &cobra.Command{
 	Short: "Remove live worktrees by an explicit policy",
 	Long: `Remove live worktrees only when an explicit policy confirms them.
 
-Use --expired for expiration-based removal or --merged for pull-request-based
-removal. Structural Git metadata and registry cleanup belong to
+Use --expired for expiration-based removal, --merged for pull-request-based
+removal, or --temporary to recover interrupted temporary checkouts. Structural Git metadata and registry cleanup belong to
 kwt doctor --fix; bare kwt prune is no longer a mutation command. Prune
 policies require Git 2.31 or newer.`,
 	Example: `  # Preview expired worktrees
@@ -90,6 +91,7 @@ policies require Git 2.31 or newer.`,
 
 func init() {
 	rootCmd.AddCommand(pruneCmd)
+	pruneCmd.Flags().BoolVar(&pruneTemporary, "temporary", false, "Recover interrupted temporary checkouts")
 	pruneCmd.Flags().BoolVar(&pruneExpired, "expired", false, "Remove expired live worktrees")
 	pruneCmd.Flags().BoolVar(&pruneMerged, "merged", false, "Remove clean worktrees for explicitly merged pull requests")
 	pruneCmd.Flags().BoolVar(&pruneDryRun, "dry-run", false, "Preview policy outcomes without removing")
@@ -98,30 +100,33 @@ func init() {
 }
 
 func runPrune(cmd *cobra.Command, args []string) error {
-	if pruneExpired && pruneMerged {
+	if (pruneExpired && pruneMerged) || (pruneTemporary && (pruneExpired || pruneMerged)) {
 		return writeMaintenanceError(
 			cmd, "prune", "incompatible_policies",
-			"--expired and --merged are mutually exclusive", 2, pruneJSON,
+			"--expired, --merged and --temporary are mutually exclusive", 2, pruneJSON,
 		)
 	}
-	if pruneMerged && pruneForce {
+	if (pruneMerged || pruneTemporary) && pruneForce {
 		return writeMaintenanceError(
 			cmd, "prune", "incompatible_flags",
-			"--force is not available with --merged", 2, pruneJSON,
+			"--force is not available with --merged or --temporary", 2, pruneJSON,
 		)
 	}
-	if !pruneExpired && !pruneMerged {
+	if !pruneExpired && !pruneMerged && !pruneTemporary {
 		return writeMaintenanceError(
 			cmd,
 			"prune",
 			"policy_required",
-			"choose --expired or --merged for live removal; run kwt doctor --fix for structural metadata cleanup",
+			"choose --expired, --merged or --temporary for live removal; run kwt doctor --fix for structural metadata cleanup",
 			2,
 			pruneJSON,
 		)
 	}
 	if err := checkMaintenanceGitVersion(cmd, "prune", pruneJSON); err != nil {
 		return err
+	}
+	if pruneTemporary {
+		return runPruneTemporary(cmd)
 	}
 	if pruneExpired {
 		return runPruneExpired(cmd, args)

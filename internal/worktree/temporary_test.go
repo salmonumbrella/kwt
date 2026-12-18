@@ -21,7 +21,8 @@ func TestExecTempDiscardPreservesChangedCheckout(t *testing.T) {
 			t.Setenv("TMPDIR", t.TempDir())
 			t.Setenv("TMP", os.Getenv("TMPDIR"))
 			t.Setenv("TEMP", os.Getenv("TMPDIR"))
-			checkout, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD")
+			t.Setenv("KWT_HOME", t.TempDir())
+			checkout, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD", false)
 			require.NoError(t, err)
 			path := checkout.Path()
 			local := &TestRepository{Path: path, t: t}
@@ -49,6 +50,9 @@ func TestExecTempDiscardPreservesChangedCheckout(t *testing.T) {
 				require.Contains(t, err.Error(), "left temporary directory: "+filepath.Dir(path))
 				require.NoDirExists(t, path)
 				require.FileExists(t, filepath.Join(filepath.Dir(path), "extra"))
+				// The lease outlives the failed discard, so recovery can still find the leftover directory.
+				_, err = ReadTemporaryLease(filepath.Join(checkout.leaseDir, checkout.lease.RunID+".json"))
+				require.NoError(t, err)
 				return
 			}
 			require.Contains(t, err.Error(), "left temporary checkout: "+path)
@@ -77,4 +81,23 @@ func TestExecTempDiscardPreservesChangedCheckout(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExecTempLeaseHomeFailureLeavesNoCheckout(t *testing.T) {
+	repo := NewTestRepository(t)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
+	invalidHome := filepath.Join(t.TempDir(), "not-a-directory")
+	require.NoError(t, os.WriteFile(invalidHome, []byte("fixture"), 0600))
+	t.Setenv("KWT_HOME", invalidHome)
+	_, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD", false)
+	require.Error(t, err)
+	entries, err := os.ReadDir(tmp)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	output, err := git.New(repo.Path).RunWithContext(t.Context(), "worktree", "list", "--porcelain")
+	require.NoError(t, err)
+	require.NotContains(t, output, "kwt-exec-")
 }
