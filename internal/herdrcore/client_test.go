@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"os/signal"
@@ -1040,5 +1041,129 @@ func TestSendRejectsBlockedChild(t *testing.T) {
 				t.Fatal("sent despite blocked child")
 			}
 		})
+	}
+}
+
+func TestInterruptOutcomesAndDisconnect(t *testing.T) {
+	for _, outcome := range []string{"stopped", "exited", "still_working", "unknown", "disconnected"} {
+		t.Run(outcome, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			fake.Add(Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true"}})
+			fake.interruptReply = map[string]any{"key": "esc", "outcome": outcome}
+			fake.dropInterrupt.Store(outcome == "disconnected")
+			client, _ := standaloneClient(t, fake)
+			result, err := client.Interrupt(t.Context(), "t7", 5)
+			if outcome == "disconnected" {
+				if result != nil || err == nil || !strings.Contains(err.Error(), "interrupt outcome unknown; inspect the terminal before retrying") {
+					t.Fatalf("disconnect: %+v, %v", result, err)
+				}
+			} else if err != nil || result.Address != "t7" || result.Key != "esc" || result.Outcome != outcome {
+				t.Fatalf("result %+v, %v", result, err)
+			}
+			fake.mu.Lock()
+			params := slices.Clone(fake.interruptParams)
+			fake.mu.Unlock()
+			if len(params) != 1 || string(params[0]) != `{"terminal":"t7","timeout":5}` {
+				t.Fatalf("params %s", params)
+			}
+			if fake.Calls("terminal.kill") != 0 || fake.Calls("terminal.rm") != 0 {
+				t.Fatal("interrupt escalated")
+			}
+		})
+	}
+}
+
+func TestInterruptReplyValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, outcome string
+		valid              bool
+	}{
+		{"control c", "ctrl+c", "exited", true},
+		{"unknown key", "future_key", "stopped", false},
+		{"unknown outcome", "esc", "future_outcome", false},
+		{"empty key", "", "stopped", false},
+		{"empty outcome", "esc", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			fake.Add(Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true"}})
+			fake.interruptReply = map[string]any{"key": tc.key, "outcome": tc.outcome}
+			client, _ := standaloneClient(t, fake)
+			result, err := client.Interrupt(t.Context(), "t7", 5)
+			if tc.valid {
+				if err != nil || result == nil || result.Key != tc.key || result.Outcome != tc.outcome {
+					t.Fatalf("result %+v, %v", result, err)
+				}
+			} else if result != nil || err == nil || !strings.Contains(err.Error(), "interrupt outcome unknown; inspect the terminal before retrying") {
+				t.Fatalf("expected uncertain outcome, got %+v, %v", result, err)
+			}
+			if fake.Calls("terminal.interrupt") != 1 {
+				t.Fatal("expected exactly one interrupt")
+			}
+		})
+	}
+}
+
+func TestInterruptRejectsUnsafeTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name, address string
+		terminal      Terminal
+	}{
+		{"name", "build", Terminal{}}, {"remote", "host/t7", Terminal{}},
+		{"unmanaged", "t7", Terminal{Address: "t7", State: "live"}},
+		{"workspace", "t7", Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true", labelContext: ContextWorkspace}}},
+		{"protected", "t7", Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true", labelContext: ContextProtectedWorkspace}}},
+		{"pending", "t7", Terminal{Address: "t7", State: "finished", Reason: "spawn_pending", Labels: map[string]string{labelManaged: "true"}}},
+		{"finished", "t7", Terminal{Address: "t7", State: "finished", Labels: map[string]string{labelManaged: "true"}}},
+		{"alias", "t7", Terminal{Address: "t8", State: "live", Labels: map[string]string{labelManaged: "true"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			fake.Add(tc.terminal)
+			if tc.name == "alias" {
+				fake.Alias("t7", "t8")
+			}
+			client, _ := standaloneClient(t, fake)
+			if _, err := client.Interrupt(t.Context(), tc.address, 5); err == nil {
+				t.Fatal("expected refusal")
+			} else if tc.name == "pending" && !strings.Contains(err.Error(), "launch pending") {
+				t.Fatalf("expected launch pending error, got %v", err)
+			}
+			if (tc.name == "name" || tc.name == "remote") && fake.Calls("hello") != 0 {
+				t.Fatal("invalid address connected")
+			}
+			if fake.Calls("terminal.interrupt") != 0 || fake.Calls("terminal.kill") != 0 || fake.Calls("terminal.rm") != 0 {
+				t.Fatal("unsafe mutation")
+			}
+		})
+	}
+}
+
+func TestInterruptErrors(t *testing.T) {
+	fake := StartFakeCore(t)
+	fake.Add(Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true"}})
+	client, _ := standaloneClient(t, fake)
+	invalidClient := &Client{connect: func(context.Context, []string) (*session, error) {
+		t.Fatal("invalid timeout connected")
+		return nil, nil
+	}}
+	for _, timeout := range []float64{-1, math.Inf(1), math.NaN(), 1e300, 9223372032} {
+		if _, err := invalidClient.Interrupt(t.Context(), "t7", timeout); err == nil {
+			t.Fatalf("accepted timeout %v", timeout)
+		}
+	}
+	if fake.Calls("hello") != 0 {
+		t.Fatal("invalid timeout connected")
+	}
+	fake.Fail("terminal.interrupt", &RPCError{Code: -32601, Message: "method not found"})
+	if _, err := client.Interrupt(t.Context(), "t7", 9223372031); err == nil || !strings.Contains(err.Error(), "does not support terminal.interrupt") {
+		t.Fatalf("missing method: %v", err)
+	}
+	fake.Fail("terminal.interrupt", &RPCError{Kind: "not_found", Message: "terminal missing"})
+	if _, err := client.Interrupt(t.Context(), "t7", 5); err == nil || !IsKind(err, "not_found") || strings.Contains(err.Error(), "unknown") {
+		t.Fatalf("RPC failure: %v", err)
+	}
+	if fake.Calls("terminal.interrupt") != 2 || fake.Calls("terminal.kill") != 0 || fake.Calls("terminal.rm") != 0 {
+		t.Fatal("unexpected mutation")
 	}
 }

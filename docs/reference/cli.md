@@ -1780,7 +1780,7 @@ Requires the Herdr Core CLI, `hc`, on `PATH`; this is separate from the older
 `herdr` multiplexer. Commands operate on the current local Core session. By
 default, `list` shows only terminals carrying `kwt.managed=true`; pass
 `--include-unmanaged` to include personal local terminals started outside kwt.
-Remote terminals are always excluded. `read`, `send`, `attach`, `stop`, `rm`, `kill`,
+Remote terminals are always excluded. `read`, `send`, `interrupt`, `attach`, `stop`, `rm`, `kill`,
 and `rename` act only on kwt-managed terminals. kwt does not install Core or change its settings.
 
 ```sh
@@ -1788,6 +1788,7 @@ kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach] 
 kwt herdr list [--all] [--include-unmanaged] [--json | --csv] [--watch]
 kwt herdr read <address> [--lines N] [--json]
 kwt herdr send <address> --if idle [--json] -- <message>
+kwt herdr interrupt <address> [--timeout seconds] [--json]
 kwt herdr attach [--pattern] <address-or-pattern>
 kwt herdr stop <address> [--force]
 kwt herdr rm <address> [--force]
@@ -1839,6 +1840,20 @@ refused. Output disappears when `--auto-cleanup` removes the record.
 is not a listing field, although argv, title and status messages are Core
 metadata that can overlap it.
 
+`interrupt` asks Core to press one stop key in a live, kwt-managed standalone
+terminal at an exact local address. Core chooses Escape for a program reporting
+status and Ctrl-C otherwise; the program may exit. `--timeout` sets how many
+seconds Core observes the effect (default 10; maximum 9,223,372,031). It never
+escalates to a kill.
+JSON returns `address`, `key`, and `outcome`: `stopped`, `exited`,
+`still_working`, or `unknown`. A lost response leaves the outcome unknown;
+inspect the terminal before retrying. Pending launches, workspace terminals,
+unmanaged terminals, and remote addresses are refused.
+If the agent reports `done`, attach to the terminal to send a correction:
+guarded `send` cannot send it because Core has no `done` guard (see the
+[send limitation](#herdr-send)).
+
+<a id="herdr-send"></a>
 `send` submits one literal message and Enter to a live, kwt-managed standalone
 terminal at an exact local address, only if Core still observes the requested
 agent status. `--if idle` is required. Only `idle` is accepted today: Core's
