@@ -37,7 +37,8 @@ type Inspector interface {
 }
 
 type InspectionServiceOptions struct {
-	Inventory lifecycle.Inventory
+	Inventory          lifecycle.Inventory
+	CaptureEnvironment bool
 }
 
 type inspectionService struct {
@@ -50,7 +51,7 @@ type inspectionService struct {
 }
 
 func NewInspectionService(options InspectionServiceOptions) Inspector {
-	return &inspectionService{
+	service := &inspectionService{
 		inventory:        options.Inventory,
 		captureExpansion: lifecycle.CaptureExpansionContext,
 		readGeneration: func(
@@ -68,6 +69,19 @@ func NewInspectionService(options InspectionServiceOptions) Inspector {
 		gitBudget:      collectChangesTimeout,
 		now:            time.Now,
 	}
+	if options.CaptureEnvironment {
+		service.readGeneration = func(ctx context.Context, path string, _ []string) (string, error) {
+			repo, err := git.NewCapture(ctx, path).WorktreeRepository(ctx, nil)
+			if err != nil {
+				return "", err
+			}
+			return repo.ReadIdentity(ctx, path, "kwt-generation")
+		}
+		service.collectChanges = func(ctx context.Context, path string, names []string) (ChangeSet, error) {
+			return collectChanges(ctx, path, names, runCaptureChangesGit)
+		}
+	}
+	return service
 }
 
 func (s *inspectionService) Inspect(

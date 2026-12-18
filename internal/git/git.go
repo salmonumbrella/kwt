@@ -102,6 +102,27 @@ func NewOffline(ctx context.Context, dir string, protectedNames []string) *Git {
 	return g
 }
 
+// NewCapture restricts inherited variables for Git commands that can run filters.
+func NewCapture(ctx context.Context, dir string) *Git {
+	allowed := map[string]bool{}
+	for _, name := range strings.Fields("PATH HOME USER LOGNAME SHELL TMP TMPDIR TEMP LANG TERM SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC PATHEXT USERPROFILE HOMEDRIVE HOMEPATH APPDATA LOCALAPPDATA PROGRAMDATA GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM GIT_EXEC_PATH LC_ALL LC_CTYPE LC_MESSAGES XDG_CONFIG_HOME") {
+		allowed[name] = true
+	}
+	env := []string{}
+	for _, entry := range os.Environ() {
+		name, _, ok := strings.Cut(entry, "=")
+		if ok && allowed[strings.ToUpper(name)] {
+			env = append(env, entry)
+		}
+	}
+	g := NewOffline(ctx, dir, nil)
+	g.environment = environmentWithOverrides(inventoryEnvironment(env, nil), map[string]string{
+		"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_NO_REPLACE_OBJECTS": "1",
+		"GIT_OPTIONAL_LOCKS": "0",
+	})
+	return g
+}
+
 func inventoryEnvironment(env, protectedNames []string) []string {
 	names := append(credentials.ProtectedNames(nil), protectedNames...)
 	filtered := credentials.StripEnvironment(env, names)

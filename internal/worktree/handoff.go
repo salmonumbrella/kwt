@@ -24,26 +24,36 @@ const maxHandoffPatch = 64 << 20
 
 // Handoff keeps the validated bytes in memory. Import never reopens the bundle.
 type Handoff struct {
-	Version int    `json:"version"`
-	Project string `json:"project"`
-	Base    string `json:"base"`
-	Size    int    `json:"size"`
-	patch   []byte
+	Version   int    `json:"version"`
+	Project   string `json:"project"`
+	Base      string `json:"base"`
+	Size      int    `json:"size"`
+	Label     string `json:"label,omitempty"`
+	Untracked int    `json:"untracked,omitempty"`
+	patch     []byte
 }
 
 func handoffProject(g *git.Git) (string, error) {
-	remote, err := g.GetRepositoryURL()
+	info, err := RepositoryInfoFromGit(g)
 	if err != nil {
-		return "", errors.New("handoff requires an origin remote")
+		return "", err
 	}
-	id, ok := url.CanonicalRepositoryIdentityFromRemote(remote)
-	if !ok || !sameHandoffProject(id, id) {
-		return "", errors.New("handoff requires a stable project identity from origin")
-	}
-	return id, nil
+	return info.FullPath, nil
 }
 
 func (b *Handoff) write(name string) error {
+	out, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	err = errors.Join(b.writeTo(out), out.Close())
+	if err != nil {
+		_ = os.Remove(name)
+	}
+	return err
+}
+
+func (b *Handoff) writeTo(out io.Writer) error {
 	b.Size = len(b.patch)
 	header, err := json.Marshal(b)
 	if err != nil {
@@ -52,22 +62,15 @@ func (b *Handoff) write(name string) error {
 	if len(header) >= 4096 {
 		return errors.New("handoff manifest too long")
 	}
-	out, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
 	digest := sha256.New()
 	content := io.MultiWriter(out, digest)
-	_, err = content.Write(append(header, '\n'))
-	if err == nil {
-		_, err = content.Write(b.patch)
+	if _, err = content.Write(append(header, '\n')); err != nil {
+		return err
 	}
-	if err == nil {
-		_, err = out.Write(digest.Sum(nil))
+	if _, err = content.Write(b.patch); err != nil {
+		return err
 	}
-	if err = errors.Join(err, out.Close()); err != nil {
-		_ = os.Remove(name)
-	}
+	_, err = out.Write(digest.Sum(nil))
 	return err
 }
 
@@ -115,6 +118,9 @@ func validateHandoffHeader(line []byte, b *Handoff) error {
 }
 
 func sameHandoffProject(project, input string) bool {
+	if url.IsLocalFallbackIdentity(input) {
+		return project == input
+	}
 	if strings.IndexFunc(input, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
 		return false
 	}
@@ -145,19 +151,33 @@ func handoffDiff(ctx context.Context, g *git.Git, base string) ([]byte, error) {
 // ExportHandoff captures the net tracked delta. Untracked paths are reported
 // to the sender only, never included in the bundle.
 func ExportHandoff(ctx context.Context, root, name string) (*Handoff, []string, error) {
-	g := git.NewOffline(ctx, root, nil)
+	b, names, err := captureHandoff(ctx, root)
+	if err != nil {
+		return nil, nil, err
+	}
+	if url.IsLocalFallbackIdentity(b.Project) {
+		return nil, nil, errors.New("handoff requires an origin remote with a stable project identity")
+	}
+	if err := b.write(name); err != nil {
+		return nil, nil, err
+	}
+	return b, names, nil
+}
+
+func captureHandoff(ctx context.Context, root string) (*Handoff, []string, error) {
+	g := git.NewCapture(ctx, root)
 	project, err := handoffProject(g)
 	if err != nil {
 		return nil, nil, err
 	}
 	head, err := g.RunCommand("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return nil, nil, errors.New("handoff requires a local HEAD commit")
+		return nil, nil, errors.New("a local HEAD commit is required")
 	}
 	b := &Handoff{Version: 1, Project: project, Base: strings.TrimSpace(head)}
 	unmerged, err := g.RunBytesWithEnvironment(nil, "ls-files", "-u", "-z")
 	if err != nil || len(unmerged) > 0 {
-		return nil, nil, errors.New("cannot export an unreadable or unmerged index")
+		return nil, nil, errors.New("capture requires a readable index without unmerged entries")
 	}
 	// Git diff may silently omit disk changes for entries with these flags.
 	var flags patchBuffer
@@ -166,7 +186,7 @@ func ExportHandoff(ctx context.Context, root, name string) (*Handoff, []string, 
 	}
 	for _, entry := range bytes.Split(flags.buf.Bytes(), []byte{0}) {
 		if len(entry) >= 3 && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') {
-			return nil, nil, fmt.Errorf("handoff cannot export an assume-unchanged or skip-worktree entry (including sparse checkout): %q", entry[2:])
+			return nil, nil, fmt.Errorf("capture cannot include an assume-unchanged or skip-worktree entry (including sparse checkout): %q", entry[2:])
 		}
 	}
 	omitted, err := handoffOutput(ctx, g, nil, nil, "ls-files", "--others", "--exclude-standard", "-z")
@@ -185,10 +205,7 @@ func ExportHandoff(ctx context.Context, root, name string) (*Handoff, []string, 
 		return nil, nil, err
 	}
 	if len(b.patch) == 0 {
-		return nil, nil, errors.New("no tracked changes to export")
-	}
-	if err := b.write(name); err != nil {
-		return nil, nil, err
+		return nil, nil, errors.New("capture requires tracked changes")
 	}
 	names := strings.Split(string(omitted), "\x00")
 	return b, names[:len(names)-1], nil
@@ -212,7 +229,7 @@ func checkHandoffPaths(raw []byte) error {
 		}
 		for _, mode := range fields[:2] {
 			if mode != "000000" && mode != "100644" && mode != "100755" {
-				return errors.New("handoff does not support symlink or submodule changes")
+				return errors.New("symlink and submodule changes are not supported")
 			}
 		}
 		if paths[p] || (fields[4] != "A" && fields[4] != "M" && fields[4] != "D") {
@@ -254,6 +271,16 @@ func ReadHandoff(ctx context.Context, root, name string) (*Handoff, error) {
 	if err != nil {
 		return nil, err
 	}
+	return validateHandoff(ctx, root, b)
+}
+
+// Check verifies the already decoded bundle against a checkout.
+func (b *Handoff) Check(ctx context.Context, root string) error {
+	_, err := validateHandoff(ctx, root, b)
+	return err
+}
+
+func validateHandoff(ctx context.Context, root string, b *Handoff) (*Handoff, error) {
 	g := git.NewOffline(ctx, root, nil)
 	project, err := handoffProject(g)
 	if err != nil || !sameHandoffProject(project, b.Project) {
@@ -264,7 +291,7 @@ func ReadHandoff(ctx context.Context, root, name string) (*Handoff, error) {
 	}
 	head, err := g.RunCommand("rev-parse", "--verify", b.Base+"^{commit}")
 	if err != nil || strings.TrimSpace(head) != b.Base {
-		return nil, errors.New("exact handoff base commit is not available locally")
+		return nil, fmt.Errorf("base commit %s is not available locally", b.Base)
 	}
 	dir, err := os.MkdirTemp("", "kwt-handoff-")
 	if err != nil {
