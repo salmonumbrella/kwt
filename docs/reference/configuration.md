@@ -233,10 +233,12 @@ primary checkout before
 `setup_commands` run.
 
 For a trusted `kwt add -b --checkpoint ID` fork, a `copy_files` match that
-names a tracked or restored path stops creation. Copies never overwrite an
-existing destination or follow a destination symlink. Setup runs after the
-restored edits have been verified and may leave files behind. Unreviewed
-checkpoint forks skip copies, setup, and automatic launch.
+names a restored path stops creation. A match naming another tracked path is
+skipped because the checkout already has it, even if the primary checkout's
+copy differs. Copies never overwrite an existing destination or follow a
+destination symlink. Setup runs after the restored edits have been verified and
+may leave files behind. Unreviewed checkpoint forks skip copies, setup, and
+automatic launch.
 
 Existing local and remote branches and PR imports skip `copy_files` and
 `setup_commands` by default, including when you later open or attach to the

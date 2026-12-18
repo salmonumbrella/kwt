@@ -400,10 +400,19 @@ func TestCheckpointCopyRejectsSymlinkDirectory(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(outside, "config"))
 }
 
-func TestCheckpointCopyOverlapRejectsTrackedFiles(t *testing.T) {
+func TestCheckpointCopyOverlapSkipsTrackedFiles(t *testing.T) {
+	repo, _ := checkpointFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "local-config"), []byte("local"), 0600))
+	m := New(git.NewWithContext(t.Context(), repo.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"README.md", "local-config"}}}})
+	matches, err := m.CheckCopyOverlap(t.Context(), "HEAD", nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{"local-config"}, matches)
+}
+
+func TestCheckpointCopyOverlapRejectsRestoredFiles(t *testing.T) {
 	repo, _ := checkpointFixture(t)
 	m := New(git.NewWithContext(t.Context(), repo.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"README.md"}}}})
-	_, err := m.CheckCopyOverlap(t.Context(), "HEAD", nil)
+	_, err := m.CheckCopyOverlap(t.Context(), "HEAD", []string{"readme.MD"})
 	require.ErrorContains(t, err, "README.md")
 }
 

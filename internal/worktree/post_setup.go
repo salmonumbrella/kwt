@@ -223,7 +223,7 @@ func runRenderedSetup(ctx context.Context, executor Executor, path string, comma
 	return results
 }
 
-// CheckCopyOverlap captures copy matches and rejects paths in the base or delta.
+// CheckCopyOverlap rejects restored paths and skips paths already in the base.
 func (m *Manager) CheckCopyOverlap(ctx context.Context, base string, restored []string) ([]string, error) {
 	if m.config == nil {
 		return nil, nil
@@ -241,7 +241,7 @@ func (m *Manager) CheckCopyOverlap(ctx context.Context, base string, restored []
 	if err != nil {
 		return nil, err
 	}
-	blocked := append(restored, strings.Split(string(raw), "\x00")...)
+	tracked := strings.Split(string(raw), "\x00")
 	var matches []string
 	for _, pattern := range setting.CopyFiles {
 		found, err := copyFileMatches(root, pattern)
@@ -249,10 +249,20 @@ func (m *Manager) CheckCopyOverlap(ctx context.Context, base string, restored []
 			return nil, err
 		}
 		for _, name := range found {
-			for _, path := range blocked {
+			for _, path := range restored {
 				if path != "" && strings.EqualFold(filepath.Clean(name), filepath.Clean(path)) {
-					return nil, fmt.Errorf("copy_files %q overlaps tracked or restored path %q; remove it from copy_files", pattern, path)
+					return nil, fmt.Errorf("copy_files %q overlaps restored path %q; remove it from copy_files", pattern, path)
 				}
+			}
+			skip := false
+			for _, path := range tracked {
+				if path != "" && strings.EqualFold(filepath.Clean(name), filepath.Clean(path)) {
+					skip = true
+					break
+				}
+			}
+			if skip {
+				continue
 			}
 			matches = append(matches, name)
 		}
