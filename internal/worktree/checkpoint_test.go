@@ -591,12 +591,20 @@ func TestCheckpointDropInterleavedWithOpen(t *testing.T) {
 	repo, dir := checkpointFixture(t)
 	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "snapshot", func(string) (bool, string, error) { return true, "", nil })
 	require.NoError(t, err)
-	f, err := os.Open(item.Path)
-	require.NoError(t, err)
-	defer f.Close()
+	// Windows cannot delete a file another handle holds open, so only other
+	// systems check that an earlier reader keeps the dropped bundle's contents.
+	var held *os.File
+	if runtime.GOOS != "windows" {
+		held, err = os.Open(item.Path)
+		require.NoError(t, err)
+		defer held.Close()
+	}
 	_, err = openCheckpoint(dir, item.ID, func() { require.NoError(t, DropCheckpoint(dir, item.ID)) })
 	require.ErrorContains(t, err, "checkpoint not found")
-	b, err := readBundle(f)
+	if held == nil {
+		return
+	}
+	b, err := readBundle(held)
 	require.NoError(t, err)
 	require.Equal(t, item.digest, b.digest)
 	require.Equal(t, item.patch, b.patch)
