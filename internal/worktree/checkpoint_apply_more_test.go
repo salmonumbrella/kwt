@@ -512,3 +512,46 @@ func TestCheckpointApplyRejectsUnforkableMerge(t *testing.T) {
 	_, _, err = p.Fork()
 	require.Error(t, err)
 }
+
+func TestCheckpointApplyDiffAlgorithmMatchesOrdinaryMerge(t *testing.T) {
+	requireApplyGit(t)
+	version, err := git.NewCapture(t.Context(), "").RunCommand("version")
+	require.NoError(t, err)
+	t.Logf("using %s", strings.TrimSpace(version))
+	repo, dir := checkpointFixture(t)
+	base := "int f(int x, int y)\n{\n\tif (x == 0)\n\t{\n\t\treturn y;\n\t}\n\treturn x;\n}\n\nint g(size_t u)\n{\n\twhile (u < 30)\n\t{\n\t\tu++;\n\t}\n\treturn u;\n}\n"
+	target := "int g(size_t u)\n{\n\twhile (u < 30)\n\t{\n\t\tu++;\n\t}\n\treturn u;\n}\n\nint h(int x, int y, int z)\n{\n\tif (z == 0)\n\t{\n\t\treturn x;\n\t}\n\treturn y;\n}\n"
+	saved := strings.ReplaceAll(strings.ReplaceAll(base, "u < 30", "u > 34"), "u++;", "u--;")
+	file := filepath.Join(repo.Path, "README.md")
+	require.NoError(t, os.WriteFile(file, []byte(base), 0600))
+	require.NoError(t, repo.run("add", "README.md"))
+	require.NoError(t, repo.run("commit", "-m", "base"))
+	require.NoError(t, os.WriteFile(file, []byte(saved), 0600))
+	cpSaved, err := SaveCheckpoint(t.Context(), repo.Path, dir, "edit", nil)
+	require.NoError(t, err)
+	cp, err := OpenCheckpoint(dir, cpSaved.ID)
+	require.NoError(t, err)
+	require.NoError(t, repo.run("checkout", "-b", "saved-edits"))
+	require.NoError(t, repo.run("commit", "-am", "saved"))
+	require.NoError(t, repo.run("checkout", "-"))
+	require.NoError(t, os.WriteFile(file, []byte(target), 0600))
+	require.NoError(t, repo.run("commit", "-am", "target"))
+	require.NoError(t, repo.run("config", "diff.algorithm", "myers"))
+	p, err := PreviewApply(t.Context(), repo.Path, cp, "HEAD")
+	require.NoError(t, err)
+	mergeErr := repo.run("merge", "--no-commit", "--no-ff", "saved-edits")
+	t.Logf("preview status=%s reason=%s; ordinary merge error=%v", p.Status, p.Reason, mergeErr)
+	if mergeErr != nil {
+		require.Equal(t, "conflicted", p.Status, p.Message)
+	} else {
+		require.Equal(t, "clean", p.Status, p.Message)
+		tree, err := git.NewCapture(t.Context(), repo.Path).RunCommand("write-tree")
+		require.NoError(t, err)
+		require.Equal(t, strings.TrimSpace(tree), p.Result)
+	}
+	require.NoError(t, repo.run("merge", "--abort"))
+	// This fixture distinguishes algorithms on Git versions where ordinary
+	// merges honor diff.algorithm; earlier versions may always use histogram.
+	require.NoError(t, repo.run("-c", "diff.algorithm=histogram", "merge", "--no-commit", "--no-ff", "saved-edits"))
+	require.NoError(t, repo.run("merge", "--abort"))
+}

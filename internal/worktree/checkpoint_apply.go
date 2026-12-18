@@ -28,6 +28,7 @@ type ApplyPreview struct {
 	Tree      string   `json:"tree,omitempty"`
 	Result    string   `json:"result,omitempty"`
 	Conflicts []string `json:"conflicts,omitempty"`
+	Untracked int      `json:"untracked"`
 	handoff   *Handoff
 	delta     *CheckpointDelta
 }
@@ -61,7 +62,7 @@ func exitCode(err error) int {
 
 // PreviewApply computes a merge without writing objects to the source repository.
 func PreviewApply(ctx context.Context, root string, cp *Checkpoint, onto string) (*ApplyPreview, error) {
-	p := &ApplyPreview{ID: cp.ID, Digest: cp.Digest(), Base: cp.Base}
+	p := &ApplyPreview{ID: cp.ID, Digest: cp.Digest(), Base: cp.Base, Untracked: cp.Untracked}
 	if err := git.RequireVersionContext(ctx, 2, 45); err != nil {
 		return p.unable(ctx, "unsupported_git", err)
 	}

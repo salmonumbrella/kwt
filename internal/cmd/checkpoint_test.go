@@ -979,9 +979,22 @@ func TestCheckpointApplyPublishesUnreviewedWithoutSetup(t *testing.T) {
 	require.False(t, tuiTestBranchExists(t, source, "replaced"))
 	require.NoError(t, os.WriteFile(saved.Path, original, 0600))
 	current := strings.TrimSpace(runTUITestGitOutput(t, source, "branch", "--show-current"))
+	snapshot := func() []string {
+		return []string{
+			runTUITestGitOutput(t, source, "rev-parse", "HEAD"),
+			runTUITestGitOutput(t, source, "branch", "--show-current"),
+			runTUITestGitOutput(t, source, "show-ref", "--heads"),
+			runTUITestGitOutput(t, source, "status", "--porcelain=v1"),
+			runTUITestGitOutput(t, source, "diff", "HEAD"),
+			runTUITestGitOutput(t, source, "diff", "--cached"),
+			runTUITestGitOutput(t, source, "worktree", "list", "--porcelain"),
+		}
+	}
+	beforeRefusal := snapshot()
 	_, err = run(current, preview.Target, preview.Digest)
 	require.Error(t, err)
 	require.Zero(t, calls)
+	require.Equal(t, beforeRefusal, snapshot())
 	merged, _, err := preview.Fork()
 	require.NoError(t, err)
 	require.NoError(t, merged.Apply(t.Context(), source))
@@ -989,10 +1002,12 @@ func TestCheckpointApplyPublishesUnreviewedWithoutSetup(t *testing.T) {
 	empty, err := worktree.PreviewApply(t.Context(), source, cp, "HEAD")
 	require.NoError(t, err)
 	require.Equal(t, "clean", empty.Status)
+	beforeRefusal = snapshot()
 	_, err = run("empty", empty.Target, preview.Digest)
 	require.ErrorContains(t, err, "already contains")
 	require.Zero(t, calls)
 	require.False(t, tuiTestBranchExists(t, source, "empty"))
+	require.Equal(t, beforeRefusal, snapshot())
 	runTUITestGit(t, source, "reset", "--hard", preview.Target)
 	runTUITestGit(t, source, "checkout", "-b", "conflict-target", cp.Base)
 	require.NoError(t, os.WriteFile(file, []byte("CONFLICT\n2\n3\n4\n5\n6\n7\neight\n"), 0644))
@@ -1112,4 +1127,74 @@ func TestCheckpointApplyCLICancellation(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("command did not stop after cancellation")
 	}
+}
+
+func TestCheckpointApplyReportsOmissionsAndActionableHints(t *testing.T) {
+	if err := git.RequireVersionContext(t.Context(), 2, 45); err != nil {
+		t.Skip(err)
+	}
+	resetFleetCommandDeps(t)
+	source, _ := handoffFixture(t)
+	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {}
+	file := filepath.Join(source, "README.md")
+	require.NoError(t, os.WriteFile(file, []byte("base\n"), 0644))
+	runTUITestGit(t, source, "add", "README.md")
+	runTUITestGit(t, source, "commit", "-m", "base")
+	require.NoError(t, os.WriteFile(file, []byte("saved\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(source, "untracked"), []byte("not saved"), 0644))
+	dir, err := checkpointDir()
+	require.NoError(t, err)
+	saved, err := worktree.SaveCheckpoint(t.Context(), source, dir, "edit", nil)
+	require.NoError(t, err)
+	runTUITestGit(t, source, "checkout", "--", "README.md")
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		c := newCheckpointCommand()
+		c.SetContext(t.Context())
+		var out bytes.Buffer
+		c.SetOut(&out)
+		c.SetErr(&out)
+		c.SetArgs(args)
+		err := c.Execute()
+		return out.String(), err
+	}
+	text, err := run("apply", saved.ID, "--onto", "HEAD", "--check")
+	require.NoError(t, err)
+	require.Contains(t, text, "1 untracked file(s) were not saved")
+	require.Contains(t, text, "To create a fork:")
+	raw, err := run("--json", "apply", saved.ID, "--onto", "HEAD", "--check")
+	require.NoError(t, err)
+	var p struct {
+		Target, Digest string
+		Untracked      int `json:"untracked"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &p))
+	require.Equal(t, 1, p.Untracked)
+	created, err := run("--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", "omission-json", "--expect-target", p.Target, "--expect-digest", p.Digest)
+	require.NoError(t, err, created)
+	var result struct {
+		Untracked int `json:"untracked"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(created), &result))
+	require.Equal(t, 1, result.Untracked)
+	created, err = run("apply", saved.ID, "--onto", "HEAD", "--new-branch", "omission-text", "--expect-target", p.Target, "--expect-digest", p.Digest)
+	require.NoError(t, err, created)
+	require.Contains(t, created, "1 untracked file(s) were not saved")
+	text, err = run("apply", saved.ID, "--onto", "missing-revision", "--check")
+	require.NoError(t, err)
+	require.Contains(t, text, "Status: unable")
+	require.NotContains(t, text, "To create a fork:")
+	require.NoError(t, os.WriteFile(file, []byte("target\n"), 0644))
+	runTUITestGit(t, source, "commit", "-am", "conflict")
+	text, err = run("apply", saved.ID, "--onto", "HEAD", "--check")
+	require.NoError(t, err)
+	require.Contains(t, text, "Status: conflicted")
+	require.NotContains(t, text, "To create a fork:")
+	require.NoError(t, os.WriteFile(file, []byte("saved\n"), 0644))
+	runTUITestGit(t, source, "commit", "-am", "already saved")
+	text, err = run("apply", saved.ID, "--onto", "HEAD", "--check")
+	require.NoError(t, err)
+	require.Contains(t, text, "Status: clean")
+	require.Contains(t, text, "already contains these edits")
+	require.NotContains(t, text, "To create a fork:")
 }

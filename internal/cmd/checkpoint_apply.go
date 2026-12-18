@@ -56,22 +56,34 @@ func newCheckpointApplyCommand(jsonOutput *bool) *cobra.Command {
 			for _, name := range p.Conflicts {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Conflict: %s\n", name)
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "To create a fork: kwt checkpoint apply %s --onto %s --new-branch NAME --expect-target %s --expect-digest %s\n", shellQuoteFork(args[0]), shellQuoteFork(onto), shellQuoteFork(p.Target), shellQuoteFork(p.Digest))
+			if p.Untracked > 0 {
+				if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%d untracked file(s) were not saved.\n", p.Untracked); err != nil {
+					return err
+				}
+			}
+			if _, _, forkErr := p.Fork(); forkErr == nil {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "To create a fork: kwt checkpoint apply %s --onto %s --new-branch NAME --expect-target %s --expect-digest %s\n", shellQuoteFork(args[0]), shellQuoteFork(onto), shellQuoteFork(p.Target), shellQuoteFork(p.Digest))
+			} else if p.Status == "clean" {
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), forkErr)
+			}
 			return err
 		}
 		cfg, err := config.Load()
 		if err != nil {
 			return err
 		}
-		path, err := applyCheckpoint(ctx, root, dir, args[0], onto, branch, target, digest, cfg)
+		result, err := applyCheckpoint(ctx, root, dir, args[0], onto, branch, target, digest, cfg)
 		if err != nil {
 			return err
 		}
 		publishFleetBestEffortForCommand(cmd, cfg)
 		if *jsonOutput {
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]string{"status": "created", "path": path, "branch": branch, "origin": "unreviewed"})
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"status": "created", "path": result.Path, "branch": branch, "origin": "unreviewed", "untracked": result.Untracked})
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Created %s on %s (origin: unreviewed). Run setup yourself after review.\n", path, branch)
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Created %s on %s (origin: unreviewed). Run setup yourself after review.\n", result.Path, branch)
+		if err == nil && result.Untracked > 0 {
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%d untracked file(s) were not saved.\n", result.Untracked)
+		}
 		return err
 	})}
 	cmd.Flags().StringVar(&onto, "onto", "", "Local target revision")
@@ -86,11 +98,16 @@ func newCheckpointApplyCommand(jsonOutput *bool) *cobra.Command {
 	return cmd
 }
 
-func applyCheckpoint(ctx context.Context, root, dir, id, onto, branch, target, digest string, cfg *models.Config) (string, error) {
+type checkpointApplyResult struct {
+	Path      string
+	Untracked int
+}
+
+func applyCheckpoint(ctx context.Context, root, dir, id, onto, branch, target, digest string, cfg *models.Config) (checkpointApplyResult, error) {
 	if err := checkHandoffBranch(ctx, root, branch, cfg); err != nil {
-		return "", err
+		return checkpointApplyResult{}, err
 	}
-	var path string
+	var result checkpointApplyResult
 	err := runGuardedWorktreeOperation(ctx, root, func(mainPath string, _ []models.Project) error {
 		cp, err := worktree.OpenCheckpoint(dir, id)
 		if err != nil {
@@ -115,8 +132,8 @@ func applyCheckpoint(ctx context.Context, root, dir, id, onto, branch, target, d
 		if err != nil {
 			return err
 		}
-		path = created.Path
+		result = checkpointApplyResult{Path: created.Path, Untracked: cp.Untracked}
 		return nil
 	})
-	return path, err
+	return result, err
 }
