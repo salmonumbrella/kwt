@@ -31,6 +31,7 @@ type WorktreeEntry struct {
 	Generation             string     `json:"generation,omitempty"`
 	CreationToken          string     `json:"creation_token,omitempty"`
 	UnreviewedRemoteSource bool       `json:"unreviewed_remote_source,omitempty"`
+	RemoteOrigin           bool       `json:"remote_origin,omitempty"`
 }
 
 // IsExpired returns true if the worktree has an expiration date that has passed.
@@ -688,7 +689,8 @@ func sameWorktreeEntry(left *WorktreeEntry, right *WorktreeEntry) bool {
 		sameOptionalTime(left.ExpiresAt, right.ExpiresAt) &&
 		left.Generation == right.Generation &&
 		left.CreationToken == right.CreationToken &&
-		left.UnreviewedRemoteSource == right.UnreviewedRemoteSource
+		left.UnreviewedRemoteSource == right.UnreviewedRemoteSource &&
+		left.RemoteOrigin == right.RemoteOrigin
 }
 
 func sameOptionalTime(left *time.Time, right *time.Time) bool {
@@ -771,6 +773,12 @@ func (r *Registry) Get(path string) (*WorktreeEntry, bool) {
 	return &copied, true
 }
 
+// HasRemoteOrigin reports whether this checkout has held unreviewed content.
+func (r *Registry) HasRemoteOrigin(path string) bool {
+	entry, ok := r.Get(path)
+	return ok && (entry.RemoteOrigin || entry.UnreviewedRemoteSource)
+}
+
 // IsUnreviewedRemoteSource reports whether path was created from remote
 // content that has not yet been explicitly opened by the user.
 func (r *Registry) IsUnreviewedRemoteSource(path string) bool {
@@ -788,6 +796,7 @@ func (r *Registry) AcknowledgeRemoteSource(path string) error {
 		changed := false
 		for _, key := range matchingRegistryKeys(entries, path) {
 			if entries[key].UnreviewedRemoteSource {
+				entries[key].RemoteOrigin = true
 				entries[key].UnreviewedRemoteSource = false
 				changed = true
 			}

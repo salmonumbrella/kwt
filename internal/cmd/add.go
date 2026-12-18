@@ -35,6 +35,7 @@ var (
 	addSelectLayout         bool
 	addNoLaunch             bool
 	addFrom                 string
+	addCheckpoint           string
 	addTakes                []string
 	addExpectedRepository   string
 	addExpectedRegistration string
@@ -62,6 +63,9 @@ With -b, use --take :PATH for the staged version or --take .:PATH for
 the version on disk. This starts at the current HEAD and leaves the selected
 changes unstaged before setup. Paths are relative to the repository root.
 
+Use --checkpoint ID with -b to restore a saved checkpoint at its base.
+Local checkpoints run setup; remote-sourced checkpoints require review.
+
 Use --from with a fetched remote ref to create a local tracking branch and its
 worktree. Shorthand such as origin/topic is verified and resolved to its full
 refs/remotes/... identity before creation. Existing local and remote-branch
@@ -82,6 +86,9 @@ the checkout and explicitly open it. Opening does not run repository setup.`,
 
   # Take staged changes under pkg and the current README from disk
   kwt add -b spike --take :pkg --take .:README.md
+
+  # Fork a saved checkpoint
+  kwt add -b experiment --checkpoint ID
 
   # Create a tracking worktree from a remote branch
   kwt add --from origin/feature/review feature/review
@@ -112,6 +119,7 @@ func init() {
 		"Create the worktree without launching a workspace")
 	addCmd.Flags().StringArrayVar(&addTakes, "take", nil,
 		"Seed a new branch from :PATH (index) or .:PATH (disk), repeatable")
+	addCmd.Flags().StringVar(&addCheckpoint, "checkpoint", "", "Restore saved tracked edits into a new branch")
 	addCmd.Flags().StringVar(&addFrom, "from", "",
 		"Create a local tracking branch from this remote ref")
 	addCmd.Flags().StringVar(
@@ -133,6 +141,7 @@ func init() {
 		panic(err)
 	}
 	addCmd.MarkFlagsMutuallyExclusive("take", "interactive", "from")
+	addCmd.MarkFlagsMutuallyExclusive("checkpoint", "take", "from", "interactive")
 	addCmd.MarkFlagsMutuallyExclusive("layout", "select-layout")
 	addCmd.MarkFlagsMutuallyExclusive("branch", "from", "interactive")
 }
@@ -176,6 +185,33 @@ func runAdd(cmd *cobra.Command, args []string) error {
 
 		if len(addTakes) != 0 && !addBranch {
 			return fmt.Errorf("--take requires -b")
+		}
+
+		var cp *worktree.Checkpoint
+		var mainPath string
+		var err error
+		if addCheckpoint != "" || commandFlagChanged(cmd, "checkpoint") {
+			if !addBranch {
+				return fmt.Errorf("--checkpoint requires -b")
+			}
+			if addForce {
+				return fmt.Errorf("--checkpoint cannot be combined with --force")
+			}
+			mainPath, err = ctx.Git.GetMainRepositoryPath()
+			if err != nil {
+				return fmt.Errorf("identify main repository: %w", err)
+			}
+			dir, err := checkpointDir()
+			if err != nil {
+				return err
+			}
+			cp, err = worktree.OpenCheckpoint(dir, addCheckpoint)
+			if err != nil {
+				return err
+			}
+			if err := cp.Handoff.Check(commandContext, mainPath); err != nil {
+				return err
+			}
 		}
 
 		var branch string
@@ -240,7 +276,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		// Only worktree creation and the tmux attach below are side-effecting,
 		// so they run after this point.
 		layoutRequested := addLayout != "" || addSelectLayout
-		unreviewedSource := !addBranch
+		unreviewedSource := !addBranch || (cp != nil && !cp.Local)
 		if unreviewedSource && layoutRequested {
 			return fmt.Errorf(
 				"existing branches cannot be combined with --layout/--select-layout; " +
@@ -283,9 +319,11 @@ func runAdd(cmd *cobra.Command, args []string) error {
 				return err
 			}
 		}
-		mainPath, err := ctx.Git.GetMainRepositoryPath()
-		if err != nil {
-			return fmt.Errorf("identify main repository: %w", err)
+		if mainPath == "" {
+			mainPath, err = ctx.Git.GetMainRepositoryPath()
+			if err != nil {
+				return fmt.Errorf("identify main repository: %w", err)
+			}
 		}
 		home, err := config.CanonicalHome()
 		if err != nil {
@@ -323,10 +361,16 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			launchRunner = newAddWorkspaceRunner(ctx.Config, protectedNames)
 		}
 		err = guard.run(commandContext, func() error {
-			created, mutationErr := ctx.WorktreeManager.Create(commandContext, worktree.CreateOptions{
-				Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes,
-				RequireGeneration: addExpires != "" || launch,
-			})
+			var created shared.CreateResult
+			var mutationErr error
+			if cp != nil {
+				created, mutationErr = createCheckpointFork(commandContext, ctx.WorktreeManager, mainPath, branch, path, cp.Handoff)
+			} else {
+				created, mutationErr = ctx.WorktreeManager.Create(commandContext, worktree.CreateOptions{
+					Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes,
+					RequireGeneration: addExpires != "" || launch,
+				})
+			}
 			worktreePath, worktreeGeneration = created.Path, created.IdentityValue
 			if mutationErr != nil {
 				return mutationErr
@@ -355,6 +399,9 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			}
 
 			printAddResult(os.Stdout, branch, expiresAt)
+			if cp != nil {
+				fmt.Fprintf(os.Stdout, "Restored unstaged edits in %s.\n", worktreePath)
+			}
 			if unreviewedSource {
 				_, _ = fmt.Fprintln(os.Stdout, existingBranchReviewMessage())
 			}

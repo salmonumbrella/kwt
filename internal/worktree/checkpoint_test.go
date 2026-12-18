@@ -304,3 +304,22 @@ func TestCheckpointRejectsNestedAndEmptyIDs(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckpointTrustRequiresPrivateFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX mode fixture")
+	}
+	repo, dir := checkpointFixture(t)
+	saved, err := SaveCheckpoint(t.Context(), repo.Path, dir, "local", nil, true)
+	require.NoError(t, err)
+	opened, err := OpenCheckpoint(dir, saved.ID)
+	require.NoError(t, err)
+	require.True(t, opened.Local)
+	require.NoError(t, os.Chmod(saved.Path, 0644))
+	opened, err = OpenCheckpoint(dir, saved.ID)
+	require.NoError(t, err)
+	require.False(t, opened.Local)
+	items, err := ListCheckpoints(dir)
+	require.NoError(t, err)
+	require.False(t, items[0].Local)
+}

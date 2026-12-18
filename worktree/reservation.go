@@ -18,6 +18,9 @@ type creationReservation struct {
 	released bool
 }
 
+// ErrCreationInProgress reports an active hook-reentrant creation reservation.
+var ErrCreationInProgress = errors.New("worktree creation in progress")
+
 func (s *Scope) reserve(path string) (*creationReservation, error) {
 	policy := s.repo.coordinator.policy
 	lock := flock.New(filepath.Join(s.repo.lockDir, policy.CreationLockName), flock.SetPermissions(0o600))
@@ -27,7 +30,7 @@ func (s *Scope) reserve(path string) (*creationReservation, error) {
 		return nil, err
 	}
 	if !locked {
-		return nil, errors.New("worktree creation already in progress")
+		return nil, fmt.Errorf("worktree creation already in progress: %w", ErrCreationInProgress)
 	}
 	record := filepath.Join(s.repo.lockDir, policy.CreationPathName)
 	if err := atomicfile.WriteFile(record, []byte(path+"\n"), atomicfile.WithPrivate()); err != nil {

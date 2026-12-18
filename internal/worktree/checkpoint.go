@@ -28,10 +28,14 @@ type Checkpoint struct {
 	*Handoff
 }
 
-func SaveCheckpoint(ctx context.Context, root, dir, label string, verify func() error) (*Checkpoint, error) {
-	return saveCheckpoint(ctx, root, dir, label, verify, nil)
+func SaveCheckpoint(ctx context.Context, root, dir, label string, verify func() error, local ...bool) (*Checkpoint, error) {
+	trusted := len(local) > 0 && local[0]
+	return saveCheckpointLocal(ctx, root, dir, label, verify, nil, trusted)
 }
 func saveCheckpoint(ctx context.Context, root, dir, label string, verify func() error, between func()) (*Checkpoint, error) {
+	return saveCheckpointLocal(ctx, root, dir, label, verify, between, false)
+}
+func saveCheckpointLocal(ctx context.Context, root, dir, label string, verify func() error, between func(), local bool) (*Checkpoint, error) {
 	if len(label) == 0 || len(label) > 128 || !utf8.ValidString(label) || strings.IndexFunc(label, unicode.IsControl) >= 0 {
 		return nil, errors.New("checkpoint label must be 1 to 128 bytes of valid UTF-8 without control characters")
 	}
@@ -57,7 +61,7 @@ func saveCheckpoint(ctx context.Context, root, dir, label string, verify func() 
 			return nil, err
 		}
 	}
-	b.Label, b.Untracked = label, len(omitted)
+	b.Label, b.Untracked, b.Local = label, len(omitted), local
 	f, err := safefileio.CreatePrivateTemp(dir, "save-*.tmp")
 	if err != nil {
 		return nil, err
@@ -149,6 +153,9 @@ func OpenCheckpoint(dir, id string) (*Checkpoint, error) {
 	b, err := readBundle(f)
 	if err != nil {
 		return nil, err
+	}
+	if safefileio.ValidatePrivateCurrentUserFile(f) != nil {
+		b.Local = false
 	}
 	info, err := f.Stat()
 	if err != nil {

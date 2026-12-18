@@ -107,8 +107,11 @@ func TestHandoffDifferentDiffContext(t *testing.T) {
 	_, _, err := ExportHandoff(t.Context(), repo.Path, bundle)
 	require.NoError(t, err)
 	require.NoError(t, repo.run("config", "--unset", "diff.context"))
-	_, err = ReadHandoff(t.Context(), repo.Path, bundle)
+	b, err := ReadHandoff(t.Context(), repo.Path, bundle)
 	require.NoError(t, err)
+	dest := filepath.Join(t.TempDir(), "checkout")
+	require.NoError(t, repo.run("worktree", "add", "-b", "different-context", dest, b.Base))
+	require.NoError(t, b.Apply(t.Context(), dest))
 }
 
 func TestHandoffBinaryAndExecutable(t *testing.T) {
@@ -240,4 +243,51 @@ func TestHandoffPatchThroughSymlink(t *testing.T) {
 	_, err = ReadHandoff(t.Context(), repo.Path, file)
 	require.Error(t, err)
 	require.NoFileExists(t, filepath.Join(outside, "escaped"))
+}
+
+func TestHandoffVerifyAppliedDetectsFurtherChanges(t *testing.T) {
+	repo := NewTestRepository(t)
+	require.NoError(t, repo.run("remote", "add", "origin", "https://github.com/org/handoff.git"))
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "README.md"), []byte("saved\n"), 0600))
+	bundle := filepath.Join(t.TempDir(), "bundle")
+	_, _, err := ExportHandoff(t.Context(), repo.Path, bundle)
+	require.NoError(t, err)
+	b, err := ReadHandoff(t.Context(), repo.Path, bundle)
+	require.NoError(t, err)
+	dest := filepath.Join(t.TempDir(), "checkout")
+	require.NoError(t, repo.run("worktree", "add", "-b", "fork", dest, b.Base))
+	require.NoError(t, b.Apply(t.Context(), dest))
+	require.NoError(t, os.WriteFile(filepath.Join(dest, "README.md"), []byte("foreign\n"), 0600))
+	require.ErrorIs(t, b.verifyApplied(t.Context(), dest), ErrHandoffMismatch)
+	require.NoError(t, os.WriteFile(filepath.Join(dest, "README.md"), []byte("saved\n"), 0600))
+	g := git.NewWithContext(t.Context(), dest)
+	_, err = g.RunCommand("add", "README.md")
+	require.NoError(t, err)
+	require.ErrorIs(t, b.verifyApplied(t.Context(), dest), ErrHandoffMismatch)
+}
+
+func TestHandoffVerificationFiltersEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	repo := NewTestRepository(t)
+	require.NoError(t, repo.run("remote", "add", "origin", "https://github.com/org/handoff.git"))
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, ".gitattributes"), []byte("README.md filter=fixture\n"), 0600))
+	require.NoError(t, repo.run("add", ".gitattributes"))
+	require.NoError(t, repo.run("commit", "-m", "attributes"))
+	log := filepath.Join(t.TempDir(), "filter-log")
+	require.NoError(t, repo.run("config", "filter.fixture.clean", "sh -c 'cat; printf %s \"$XDG_ACCESS_TOKEN\" > \""+log+"\"'"))
+	t.Setenv("XDG_ACCESS_TOKEN", "fixture-secret")
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "README.md"), []byte("saved\n"), 0600))
+	bundle := filepath.Join(t.TempDir(), "bundle")
+	_, _, err := ExportHandoff(t.Context(), repo.Path, bundle)
+	require.NoError(t, err)
+	b, err := ReadHandoff(t.Context(), repo.Path, bundle)
+	require.NoError(t, err)
+	dest := filepath.Join(t.TempDir(), "checkout")
+	require.NoError(t, repo.run("worktree", "add", "-b", "filter-fork", dest, b.Base))
+	require.NoError(t, b.Apply(t.Context(), dest))
+	contents, err := os.ReadFile(log)
+	require.NoError(t, err)
+	require.Empty(t, contents)
 }

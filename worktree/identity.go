@@ -168,7 +168,7 @@ func (s *Scope) WithIdentity(ctx context.Context, path string, expected Identity
 		return err
 	}
 	if reserved != "" {
-		return errors.New("worktree creation in progress")
+		return ErrCreationInProgress
 	}
 	value, err := s.ReadIdentity(ctx, path, expected.FileName)
 	if err != nil || value != expected.Value {

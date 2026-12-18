@@ -217,7 +217,7 @@ func (s *Scope) rejectCreation() error {
 		return err
 	}
 	if reserved != "" {
-		return errors.New("worktree creation in progress")
+		return ErrCreationInProgress
 	}
 	return nil
 }

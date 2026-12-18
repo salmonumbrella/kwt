@@ -1026,7 +1026,8 @@ func equivalentRegistryAliases(entries []*registry.WorktreeEntry) bool {
 			!entry.RegisteredAt.Equal(first.RegisteredAt) ||
 			!sameRegistryTime(entry.ExpiresAt, first.ExpiresAt) ||
 			entry.Generation != first.Generation ||
-			entry.UnreviewedRemoteSource != first.UnreviewedRemoteSource {
+			entry.UnreviewedRemoteSource != first.UnreviewedRemoteSource ||
+			entry.RemoteOrigin != first.RemoteOrigin {
 			return false
 		}
 	}

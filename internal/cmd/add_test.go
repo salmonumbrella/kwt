@@ -693,6 +693,7 @@ func resetAddCommandFlags(t *testing.T) {
 	oldAddNoLaunch := addNoLaunch
 	oldAddFrom := addFrom
 	oldTakes := addTakes
+	oldCheckpoint := addCheckpoint
 	oldAddExpectedRepository := addExpectedRepository
 	oldAddExpectedRegistration := addExpectedRegistration
 
@@ -706,6 +707,7 @@ func resetAddCommandFlags(t *testing.T) {
 		addNoLaunch = oldAddNoLaunch
 		addFrom = oldAddFrom
 		addTakes = oldTakes
+		addCheckpoint = oldCheckpoint
 		addExpectedRepository = oldAddExpectedRepository
 		addExpectedRegistration = oldAddExpectedRegistration
 	})
@@ -719,6 +721,7 @@ func resetAddCommandFlags(t *testing.T) {
 	addNoLaunch = false
 	addFrom = ""
 	addTakes = nil
+	addCheckpoint = ""
 	addExpectedRepository = ""
 	addExpectedRegistration = ""
 }
@@ -857,12 +860,17 @@ func TestAddTakeFlagRefusals(t *testing.T) {
 		{[]string{"add", "topic", "--take", ":README.md"}, "--take requires -b"},
 		{[]string{"add", "topic", "--take", ":README.md", "--from", "origin/topic"}, "none of the others"},
 		{[]string{"add", "--take", ":README.md", "-i"}, "none of the others"},
+		{[]string{"add", "topic", "--checkpoint", "id"}, "--checkpoint requires -b"},
+		{[]string{"add", "-b", "topic", "--checkpoint", "id", "--force"}, "--checkpoint cannot be combined with --force"},
+		{[]string{"add", "-b", "topic", "--checkpoint", "id", "--take", ":README.md"}, "none of the others"},
+		{[]string{"add", "-b", "topic", "--checkpoint", "id", "--from", "origin/topic"}, "none of the others"},
+		{[]string{"add", "--checkpoint", "id", "-i"}, "none of the others"},
 	} {
 		t.Run(strings.Join(tc.args, "_"), func(t *testing.T) {
 			resetFleetCommandDeps(t)
 			resetAddCommandFlags(t)
 			t.Setenv("KWT_HOME", t.TempDir())
-			if tc.want == "--take requires -b" {
+			if tc.want == "--take requires -b" || strings.HasPrefix(tc.want, "--checkpoint") {
 				repo := newTUITestRepo(t)
 				initCommandTestConfig(t, t.TempDir())
 				t.Chdir(repo)

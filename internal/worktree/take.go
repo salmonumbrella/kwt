@@ -301,7 +301,7 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 	if err != nil {
 		return result, nil, fmt.Errorf("capture --take: %w", err)
 	}
-	opts.baseRef, opts.RequireGeneration = before.head, true
+	opts.LocalBase, opts.RequireGeneration = before.head, true
 	result, err = m.createGit(ctx, opts)
 	if err != nil {
 		return result, nil, err
@@ -408,6 +408,46 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 		return nil, errors.New("--take input changed during creation")
 	}
 	return copies, ctx.Err()
+}
+
+// RunCheckpointSetup checks every destination before copying any files.
+func (m *Manager) RunCheckpointSetup(ctx context.Context, branch, dst string, restored []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	copies, err := m.takeCopyMatches()
+	if err != nil {
+		return err
+	}
+	root, err := filepath.EvalSymlinks(dst)
+	if err != nil {
+		return err
+	}
+	for _, file := range copies {
+		resolved, err := resolveCopyPath(filepath.Join(root, file))
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, resolved)
+		if err != nil || (rel != "." && !filepath.IsLocal(rel)) {
+			return fmt.Errorf("copy_files destination %q escapes worktree", file)
+		}
+		for _, path := range restored {
+			selected, err := resolveCopyPath(filepath.Join(root, filepath.FromSlash(path)))
+			if err != nil {
+				return err
+			}
+			selectedRel, err := filepath.Rel(root, selected)
+			if err != nil || overlaps(filepath.ToSlash(file), path) || overlaps(filepath.ToSlash(rel), filepath.ToSlash(selectedRel)) {
+				return fmt.Errorf("copy_files match %q conflicts with restored path %q", file, path)
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.runPostWorktreeSetupWithCopies(ctx, branch, dst, copies)
+	return nil
 }
 
 // Resolve existing symlinks, including parent directories, even for missing leaves.

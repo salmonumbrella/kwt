@@ -21,7 +21,8 @@ import (
 type CreateOptions struct {
 	Branch, Path, Source string
 	Takes                []string
-	baseRef              string
+	LocalBase            string
+	PreserveOnError      bool
 	// HandoffBase creates a new unreviewed branch at an already verified local commit.
 	HandoffBase                             string
 	NewBranch, RequireGeneration, SkipSetup bool
@@ -35,6 +36,9 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 		return shared.CreateResult{}, err
 	}
 	opts.Path = path
+	if opts.LocalBase != "" && (opts.HandoffBase != "" || opts.Source != "" || !opts.NewBranch) {
+		return shared.CreateResult{}, errors.New("local base requires a fresh local branch")
+	}
 	if opts.HandoffBase != "" {
 		if opts.Source != "" || len(opts.Takes) != 0 {
 			return shared.CreateResult{}, errors.New("handoff requires a fresh branch without other sources")
@@ -93,7 +97,7 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 	}
 	req := shared.CreateRequest{Git: managed.CreateWorktreeOptions{Path: opts.Path, Branch: opts.Branch, Mode: managed.CheckoutNewBranch}, Identity: shared.IdentityPolicy{FileName: "kwt-generation", Generate: true}}
 	if !isolated {
-		req.Git.BaseRef = opts.baseRef
+		req.Git.BaseRef = opts.LocalBase
 		if req.Git.BaseRef == "" {
 			req.Git.BaseRef, err = defaultWorktreeBase(ctx, repo, execution)
 			if err != nil {
@@ -126,6 +130,11 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 		var createErr error
 		result, createErr = scope.Create(ctx, req)
 		if createErr == nil || errors.Is(createErr, shared.ErrIdentityUnavailable) || (result.Path == "" && result.OwnedBranch == "") {
+			return createErr
+		}
+		// A checkout may already be writable by another process, even while
+		// creation is failing. Kit's rollback policies force-remove it.
+		if opts.PreserveOnError {
 			return createErr
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

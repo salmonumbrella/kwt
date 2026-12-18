@@ -1120,3 +1120,16 @@ func TestRegistryLegacyCleanupPreservesProvisionalCreation(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "active-creation", entry.CreationToken)
 }
+
+func TestRemoteOriginSurvivesAcknowledgement(t *testing.T) {
+	r := &Registry{entries: make(map[string]*WorktreeEntry), path: filepath.Join(t.TempDir(), "registry.json")}
+	path := "/worktrees/sticky-origin"
+	require.NoError(t, r.Register(&WorktreeEntry{Path: path, UnreviewedRemoteSource: true, RemoteOrigin: true}))
+	require.NoError(t, r.AcknowledgeRemoteSource(path))
+	require.False(t, r.IsUnreviewedRemoteSource(path))
+	require.True(t, r.HasRemoteOrigin(path))
+	legacy := "/worktrees/legacy-remote"
+	require.NoError(t, r.Register(&WorktreeEntry{Path: legacy, UnreviewedRemoteSource: true}))
+	require.NoError(t, r.AcknowledgeRemoteSource(legacy))
+	require.True(t, r.HasRemoteOrigin(legacy))
+}

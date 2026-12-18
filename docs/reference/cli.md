@@ -666,8 +666,10 @@ that commit in a private Git index. The second command creates a new branch
 named `carry` at that base in a fresh, unreviewed worktree. It skips setup and
 leaves the edits unstaged. New files have intent-to-add index entries so they
 remain visible to later exports. Review the checkout
-before starting a session. Existing checkouts keep their edits. If the import is
-killed, remove the new worktree with `kwt remove` and import again.
+before starting a session. Existing checkouts keep their edits. If the import
+fails after acquiring a checkout, kwt preserves it. Inspect it, then discard it with
+`kwt remove -f -b --force-delete-branch PATH` before retrying. Applied edits are
+verified against the saved delta before import succeeds.
 
 Export saves the net change from HEAD for tracked regular files, including
 binary edits, executable bits (subject to Git’s `core.fileMode` setting) and deletions. It lists omitted non-ignored
@@ -688,20 +690,29 @@ publish the bundle path, patch content, or omitted untracked file names.
 
 `kwt checkpoint list` lists checkpoints newest first, `kwt checkpoint show ID` checks whether the current checkout can use one (and also shows metadata outside a checkout), and `kwt checkpoint drop ID` deletes it. Times are file modification times, so copying a file can change its displayed time. An interrupted save can leave a `save-*.tmp` file in the store; it can be deleted by hand.
 
-To start several agents from the same saved edits, copy the path printed by
-`kwt checkpoint show ID` and import it once per new branch:
+To start several agents from the same saved edits:
 
 ```sh
-kwt handoff import --dry-run /path/from/checkpoint-show.kwt
-kwt handoff import /path/from/checkpoint-show.kwt agent-one
-kwt handoff import /path/from/checkpoint-show.kwt agent-two
-kwt handoff import /path/from/checkpoint-show.kwt agent-three
+kwt add -b agent-one --checkpoint ID
+kwt add -b agent-two --checkpoint ID --no-launch
 ```
 
-Each import creates a fresh worktree at the checkpoint's base with the saved
-edits unstaged. The checkpoint remains available for reuse. Review each new
-checkout before starting an agent. The project and base requirements described
-under `kwt handoff` apply; local-identity checkpoints follow the rule below.
+Each fork starts at the saved base with the edits unstaged. The checkpoint remains
+available for reuse. An explicit destination path must not exist, even as an empty
+directory. A local checkpoint runs `copy_files` and setup, then may launch;
+creation refuses a copy that overlaps a restored path. Checkpoints saved in a
+checkout marked remote-sourced (even after opening it) or in a PR checkout are
+unreviewed: they skip copies, setup and launch. Review and open them before
+starting a session; opening does not run setup. Store
+files whose privacy cannot be verified are also unreviewed. A private file
+placed in the store by hand can claim local provenance, so protect the store.
+
+Local means kwt has not recorded remote provenance for the checkout; it does
+not vouch for the base commit's origin. Older registry entries acknowledged
+before origin tracking cannot be distinguished from local checkouts. On a
+failure after acquisition, kwt preserves the checkout for inspection and prints
+a command to remove it and its branch. The project and base requirements under
+`kwt handoff` apply; local-identity checkpoints follow the rule below.
 
 Save runs its Git commands with a minimal environment, including the registration and status inspections before and after capture. A clean filter that needs another environment variable runs without it. `kwt changes` and other status callers retain their normal environment. This restriction is not a sandbox.
 

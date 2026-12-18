@@ -232,6 +232,10 @@ files are not selected and can still be copied. Other files copy from the
 primary checkout before
 `setup_commands` run.
 
+Checkpoint forks from local sources refuse `copy_files` matches that overlap
+restored paths before any copies or setup run. Unreviewed checkpoint forks skip
+both copies and setup.
+
 Existing local and remote branches and PR imports skip `copy_files` and
 `setup_commands` by default, including when you later open or attach to the
 workspace. Run any desired project bootstrap explicitly after reviewing the

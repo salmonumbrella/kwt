@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/kit/safefileio"
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/worktree"
 )
 
@@ -51,10 +52,12 @@ func newCheckpointCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		reg, regErr := registry.New()
+		local := regErr == nil && !reg.HasRemoteOrigin(root) && rejectProtectedWorkspaceOpen(ctx, root, observed.Worktree.Generation) == nil
 		item, err := worktree.SaveCheckpoint(ctx, root, dir, label, func() error {
 			_, err := inspector.Inspect(ctx, kwt.InspectionRequest{Path: root, ExpectedGeneration: observed.Worktree.Generation})
 			return err
-		})
+		}, local)
 		if err != nil {
 			return err
 		}

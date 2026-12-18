@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,6 +22,7 @@ import (
 	dashboard "go.kenn.io/kwt/internal/tui"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 func handoffFixture(t *testing.T) (string, string) {
@@ -89,12 +91,13 @@ func TestHandoffApplyFailureRollsBack(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(created.Path, "README.md"), []byte("conflicting content"), 0600))
 	err = installHandoff(t.Context(), source, created, bundle)
 	require.ErrorContains(t, err, "handoff import")
-	require.NoDirExists(t, created.Path)
-	require.False(t, tuiTestBranchExists(t, source, "apply-fails"))
+	require.DirExists(t, created.Path)
+	require.True(t, tuiTestBranchExists(t, source, "apply-fails"))
+	require.ErrorContains(t, err, "kwt remove -f -b --force-delete-branch")
 	reg, err := registry.New()
 	require.NoError(t, err)
 	_, ok := reg.Get(created.Path)
-	require.False(t, ok)
+	require.True(t, ok)
 	require.Zero(t, calls)
 }
 
@@ -215,12 +218,13 @@ func TestHandoffInterrupted(t *testing.T) {
 	cancel()
 	err = installHandoff(ctx, source, created, bundle)
 	require.ErrorIs(t, err, context.Canceled)
-	require.NoDirExists(t, created.Path)
-	require.False(t, tuiTestBranchExists(t, source, "cancelled"))
+	require.DirExists(t, created.Path)
+	require.True(t, tuiTestBranchExists(t, source, "cancelled"))
+	require.ErrorContains(t, err, "kwt remove -f -b --force-delete-branch")
 	reg, err := registry.New()
 	require.NoError(t, err)
 	_, ok := reg.Get(created.Path)
-	require.False(t, ok)
+	require.True(t, ok)
 }
 
 func TestHandoffDryRunSkipsIndexHooks(t *testing.T) {
@@ -349,4 +353,43 @@ exit "$status"
 	checkout, resolveErr = filepath.EvalSymlinks(checkout)
 	require.NoError(t, resolveErr)
 	require.Equal(t, checkout, reported)
+}
+
+func TestHandoffPreservesFilesWhenIsolatedCreationFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX git wrapper")
+	}
+	source, file := handoffFixture(t)
+	runTUITestGit(t, source, "rm", "README.md")
+	_, err := handoffCLI(t, "export", file)
+	require.NoError(t, err)
+	bundle, err := worktree.ReadHandoff(t.Context(), source, file)
+	require.NoError(t, err)
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	gitPath, err := exec.LookPath("git")
+	require.NoError(t, err)
+	wrapper := t.TempDir()
+	script := fmt.Sprintf(`#!/bin/sh
+case " $* " in
+  *" reset --hard HEAD "*) echo concurrent > foreign; exit 1 ;;
+esac
+exec %q "$@"
+`, gitPath)
+	require.NoError(t, os.WriteFile(filepath.Join(wrapper, "git"), []byte(script), 0700))
+	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dest := filepath.Join(t.TempDir(), "fork")
+	manager := worktree.New(git.NewWithContext(t.Context(), source), cfg)
+	created, err := createHandoff(t.Context(), manager, source, "isolated-failure", dest, bundle)
+	require.Error(t, err)
+	require.Equal(t, dest, created.Path)
+	require.ErrorContains(t, err, "kwt remove -f -b --force-delete-branch")
+	require.FileExists(t, filepath.Join(dest, "foreign"))
+	require.True(t, tuiTestBranchExists(t, source, "isolated-failure"))
+}
+
+func TestHandoffCreateErrorReportsPreservedBranch(t *testing.T) {
+	err := handoffCreateError(shared.CreateResult{OwnedBranch: "stranded"}, errors.New("creation failed"))
+	require.ErrorContains(t, err, "stranded")
+	require.ErrorContains(t, err, "git branch -D")
 }

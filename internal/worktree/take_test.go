@@ -580,3 +580,21 @@ func TestTakeInputChangesDuringMaterialization(t *testing.T) {
 	require.NoDirExists(t, dst)
 	require.Error(t, r.run("show-ref", "--verify", "refs/heads/take"))
 }
+
+func TestCheckpointSetupRefusesRestoredCopy(t *testing.T) {
+	r := NewTestRepository(t)
+	dst := filepath.Join(t.TempDir(), "dst")
+	marker := filepath.Join(t.TempDir(), "marker")
+	m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{
+		Repository: "**", CopyFiles: []string{"README.md"}, SetupCommands: []string{"touch " + marker},
+	}}})
+	_, err := m.Create(t.Context(), CreateOptions{Branch: "fork", Path: dst, NewBranch: true, SkipSetup: true})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dst, "README.md"), []byte("restored"), 0600))
+	err = m.RunCheckpointSetup(t.Context(), "fork", dst, []string{"README.md"})
+	require.ErrorContains(t, err, "conflicts")
+	data, err := os.ReadFile(filepath.Join(dst, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "restored", string(data))
+	require.NoFileExists(t, marker)
+}

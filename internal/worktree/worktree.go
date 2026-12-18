@@ -136,6 +136,7 @@ func (m *Manager) addUnreviewedSource(
 		RegisteredAt:           time.Now(),
 		CreationToken:          creationToken,
 		UnreviewedRemoteSource: true,
+		RemoteOrigin:           true,
 	}
 	var claimed bool
 	reclaimedAbandoned := false

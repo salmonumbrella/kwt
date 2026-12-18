@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
@@ -105,11 +106,8 @@ func materializeHandoff(ctx context.Context, root, branch string, b *worktree.Ha
 	var path string
 	err = runGuardedWorktreeOperation(ctx, root, func(mainPath string, _ []models.Project) error {
 		manager := worktree.New(git.NewOffline(ctx, mainPath, credentials.ProtectedNames(cfg)), cfg)
-		created, err := manager.Create(ctx, worktree.CreateOptions{Branch: branch, HandoffBase: b.Base})
+		created, err := createHandoff(ctx, manager, mainPath, branch, "", b)
 		if err != nil {
-			return handoffCreateError(created, err)
-		}
-		if err := installHandoff(ctx, mainPath, created, b); err != nil {
 			return err
 		}
 		path = created.Path
@@ -118,26 +116,88 @@ func materializeHandoff(ctx context.Context, root, branch string, b *worktree.Ha
 	return path, err
 }
 
-func installHandoff(ctx context.Context, root string, created shared.CreateResult, b *worktree.Handoff) error {
-	err := withCurrentWorktreeIdentity(ctx, root, created.Path, created.IdentityValue, func() error {
-		got, match, err := materializedHead(git.NewOffline(ctx, created.Path, nil), b.Base)
-		if err != nil {
-			return err
-		}
-		if !match {
-			return fmt.Errorf("handoff checkout at %s instead of %s", got, b.Base)
-		}
-		return b.Apply(ctx, created.Path)
+func createHandoff(ctx context.Context, manager *worktree.Manager, root, branch, path string, b *worktree.Handoff) (shared.CreateResult, error) {
+	var created shared.CreateResult
+	err := retryCheckpointReservation(ctx, func() error {
+		var err error
+		created, err = manager.Create(ctx, worktree.CreateOptions{Branch: branch, Path: path, HandoffBase: b.Base, PreserveOnError: true})
+		return err
 	})
 	if err != nil {
-		return rollbackMaterialization(ctx, created, fmt.Errorf("handoff import at %s failed: %w", created.Path, err))
+		return created, handoffCreateError(created, err)
+	}
+	return created, installHandoff(ctx, root, created, b)
+}
+
+func createCheckpointFork(ctx context.Context, manager *worktree.Manager, root, branch, path string, b *worktree.Handoff) (shared.CreateResult, error) {
+	if !b.Local {
+		return createHandoff(ctx, manager, root, branch, path, b)
+	}
+	opts := worktree.CreateOptions{Branch: branch, Path: path, NewBranch: true, LocalBase: b.Base, RequireGeneration: true, SkipSetup: true, PreserveOnError: true}
+	var created shared.CreateResult
+	err := retryCheckpointReservation(ctx, func() error {
+		var err error
+		created, err = manager.Create(ctx, opts)
+		return err
+	})
+	if err != nil {
+		return created, handoffCreateError(created, err)
+	}
+	if err := installHandoff(ctx, root, created, b); err != nil {
+		return created, err
+	}
+	if err := manager.RunCheckpointSetup(ctx, branch, created.Path, b.RestoredPaths()); err != nil {
+		return created, handoffCreateError(created, err)
+	}
+	return created, nil
+}
+
+func installHandoff(ctx context.Context, root string, created shared.CreateResult, b *worktree.Handoff) error {
+	err := retryCheckpointReservation(ctx, func() error {
+		return withCurrentWorktreeIdentity(ctx, root, created.Path, created.IdentityValue, func() error {
+			got, match, err := materializedHead(git.NewOffline(ctx, created.Path, nil), b.Base)
+			if err != nil {
+				return err
+			}
+			if !match {
+				return fmt.Errorf("handoff checkout at %s instead of %s", got, b.Base)
+			}
+			return b.Apply(ctx, created.Path)
+		})
+	})
+	if err != nil {
+		return handoffCreateError(created, fmt.Errorf("handoff import at %s failed: %w", created.Path, err))
 	}
 	return nil
 }
 
+func retryCheckpointReservation(ctx context.Context, operation func() error) error {
+	// A hook may re-enter creation while holding the reservation, so do not wait indefinitely.
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for {
+		err := operation()
+		if !errors.Is(err, shared.ErrCreationInProgress) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return err
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 func handoffCreateError(created shared.CreateResult, err error) error {
 	if created.Path == "" {
+		if created.OwnedBranch != "" {
+			branch := "'" + strings.ReplaceAll(created.OwnedBranch, "'", "'\\''") + "'"
+			return fmt.Errorf("branch %s may remain; inspect it, then discard it with git branch -D -- %s: %w", created.OwnedBranch, branch, err)
+		}
 		return err
 	}
-	return fmt.Errorf("handoff checkout preserved at %s; inspect registry ownership, then use kwt remove before retrying: %w", created.Path, err)
+	quoted := "'" + strings.ReplaceAll(created.Path, "'", "'\\''") + "'"
+	return fmt.Errorf("handoff checkout preserved at %s; inspect it, then discard it with kwt remove -f -b --force-delete-branch %s: %w", created.Path, quoted, err)
 }

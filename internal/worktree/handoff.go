@@ -30,7 +30,9 @@ type Handoff struct {
 	Size      int    `json:"size"`
 	Label     string `json:"label,omitempty"`
 	Untracked int    `json:"untracked,omitempty"`
+	Local     bool   `json:"local,omitempty"`
 	patch     []byte
+	paths     []string
 }
 
 func handoffProject(g *git.Git) (string, error) {
@@ -139,10 +141,10 @@ func (b *patchBuffer) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
-func handoffDiff(ctx context.Context, g *git.Git, base string) ([]byte, error) {
+func handoffDiff(ctx context.Context, g *git.Git, base string, env map[string]string, extra ...string) ([]byte, error) {
 	args := []string{"-c", "core.quotePath=true", "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules=none"}
 	var dst patchBuffer
-	if err := g.RunToWriterWithEnvironment(&dst, nil, append(args, base, "--")...); err != nil {
+	if err := g.RunToWriterWithEnvironment(&dst, env, append(append(args, extra...), base, "--")...); err != nil {
 		return nil, handoffCommandError(ctx, err, "cannot generate handoff patch")
 	}
 	return dst.buf.Bytes(), nil
@@ -200,7 +202,7 @@ func captureHandoff(ctx context.Context, root string) (*Handoff, []string, error
 	if err := checkHandoffPaths(raw); err != nil {
 		return nil, nil, err
 	}
-	b.patch, err = handoffDiff(ctx, g, b.Base)
+	b.patch, err = handoffDiff(ctx, g, b.Base, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -293,30 +295,11 @@ func validateHandoff(ctx context.Context, root string, b *Handoff) (*Handoff, er
 	if err != nil || strings.TrimSpace(head) != b.Base {
 		return nil, fmt.Errorf("base commit %s is not available locally", b.Base)
 	}
-	dir, err := os.MkdirTemp("", "kwt-handoff-")
+	env, cleanup, err := expectedIndex(ctx, g, root, b)
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(dir)
-	objects, err := g.RunCommand("rev-parse", "--git-path", "objects")
-	if err != nil {
-		return nil, err
-	}
-	objects = strings.TrimSuffix(objects, "\n")
-	if !filepath.IsAbs(objects) {
-		objects = filepath.Join(root, objects)
-	}
-	private := filepath.Join(dir, "objects")
-	if err := os.Mkdir(private, 0700); err != nil {
-		return nil, err
-	}
-	env := map[string]string{"GIT_INDEX_FILE": filepath.Join(dir, "index"), "GIT_OBJECT_DIRECTORY": private, "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoteAlternate(objects)}
-	if _, err := g.RunBytesWithEnvironment(env, "-c", "core.hooksPath="+filepath.Join(dir, "no-hooks"), "read-tree", b.Base); err != nil {
-		return nil, errors.New("cannot read handoff base locally")
-	}
-	if err := b.apply(g, env, "--cached"); err != nil {
-		return nil, err
-	}
+	defer cleanup()
 	raw, err := handoffOutput(ctx, g, nil, env, "diff-index", "--cached", "--raw", "-z", "--no-renames", b.Base, "--")
 	if err != nil {
 		return nil, handoffCommandError(ctx, err, "cannot inspect handoff edits")
@@ -324,8 +307,78 @@ func validateHandoff(ctx context.Context, root string, b *Handoff) (*Handoff, er
 	if err := checkHandoffPaths(raw); err != nil {
 		return nil, err
 	}
+	b.paths = nil
+	records := bytes.Split(raw, []byte{0})
+	for i := 1; i < len(records); i += 2 {
+		b.paths = append(b.paths, string(records[i]))
+	}
 
 	return b, nil
+}
+
+func expectedIndex(ctx context.Context, g *git.Git, root string, b *Handoff) (map[string]string, func(), error) {
+	dir, err := os.MkdirTemp("", "kwt-handoff-")
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	success := false
+	defer func() {
+		if !success {
+			cleanup()
+		}
+	}()
+	objects, err := g.RunCommand("rev-parse", "--git-path", "objects")
+	if err != nil {
+		return nil, nil, err
+	}
+	objects = strings.TrimSuffix(objects, "\n")
+	if !filepath.IsAbs(objects) {
+		objects = filepath.Join(root, objects)
+	}
+	private := filepath.Join(dir, "objects")
+	if err := os.Mkdir(private, 0700); err != nil {
+		return nil, nil, err
+	}
+	env := map[string]string{"GIT_INDEX_FILE": filepath.Join(dir, "index"), "GIT_OBJECT_DIRECTORY": private, "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoteAlternate(objects)}
+	if _, err := g.RunBytesWithEnvironment(env, "-c", "core.hooksPath="+filepath.Join(dir, "no-hooks"), "read-tree", b.Base); err != nil {
+		return nil, nil, handoffCommandError(ctx, err, "cannot read handoff base locally")
+	}
+	if err := b.apply(g, env, "--cached"); err != nil {
+		return nil, nil, err
+	}
+	success = true
+	return env, cleanup, nil
+}
+
+// ErrHandoffMismatch indicates the checkout differs from the captured delta.
+var ErrHandoffMismatch = errors.New("applied handoff differs from saved edits")
+
+func (b *Handoff) RestoredPaths() []string { return append([]string(nil), b.paths...) }
+
+func (b *Handoff) verifyApplied(ctx context.Context, dir string) error {
+	g := git.NewCapture(ctx, dir)
+	env, cleanup, err := expectedIndex(ctx, g, dir, b)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	expected, err := handoffDiff(ctx, g, b.Base, env, "--cached")
+	if err != nil {
+		return err
+	}
+	actual, err := handoffDiff(ctx, g, b.Base, nil)
+	if err != nil {
+		return err
+	}
+	staged, err := handoffOutput(ctx, g, nil, nil, "diff", "--cached", "--raw", "-z", "--no-renames", "--ignore-submodules=none", "--")
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(expected, actual) || len(staged) != 0 {
+		return ErrHandoffMismatch
+	}
+	return nil
 }
 
 func (b *Handoff) apply(g *git.Git, env map[string]string, extra ...string) error {
@@ -348,5 +401,8 @@ func errContext(err error) error {
 
 // Apply writes unstaged changes only after the caller verifies the checkout.
 func (b *Handoff) Apply(ctx context.Context, dir string) error {
-	return b.apply(git.NewOffline(ctx, dir, nil), nil, "--intent-to-add")
+	if err := b.apply(git.NewCapture(ctx, dir), nil, "--intent-to-add"); err != nil {
+		return err
+	}
+	return b.verifyApplied(ctx, dir)
 }
