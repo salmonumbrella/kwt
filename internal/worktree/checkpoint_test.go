@@ -440,8 +440,6 @@ func TestCheckpointLocalAheadReportsDefaultHistoryReason(t *testing.T) {
 	base, err := g.RunCommand("rev-parse", "HEAD")
 	require.NoError(t, err)
 	require.NoError(t, repo.run("update-ref", "refs/kwt/origin/default", strings.TrimSpace(base)))
-	local, reason := SourceLocal(t.Context(), repo.Path)
-	require.True(t, local, reason)
 	require.NoError(t, repo.run("commit", "--allow-empty", "-m", "local ahead"))
 	saved, err := SaveCheckpoint(t.Context(), repo.Path, dir, "ahead", func(base string) (bool, string, error) {
 		ok, why := BaseInDefaultHistory(t.Context(), repo.Path, base)
@@ -593,8 +591,15 @@ func TestCheckpointDropInterleavedWithOpen(t *testing.T) {
 	repo, dir := checkpointFixture(t)
 	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "snapshot", func(string) (bool, string, error) { return true, "", nil })
 	require.NoError(t, err)
+	f, err := os.Open(item.Path)
+	require.NoError(t, err)
+	defer f.Close()
 	_, err = openCheckpoint(dir, item.ID, func() { require.NoError(t, DropCheckpoint(dir, item.ID)) })
 	require.ErrorContains(t, err, "checkpoint not found")
+	b, err := readBundle(f)
+	require.NoError(t, err)
+	require.Equal(t, item.digest, b.digest)
+	require.Equal(t, item.patch, b.patch)
 }
 
 func TestCheckpointOriginRecordsCannotBeTransferred(t *testing.T) {

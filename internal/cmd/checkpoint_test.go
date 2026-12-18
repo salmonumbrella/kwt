@@ -538,6 +538,34 @@ func TestCheckpointForkPreservesExistingDestinationAndCanceledFork(t *testing.T)
 	require.Error(t, err)
 	require.NoDirExists(t, canceledDst)
 	require.False(t, tuiTestBranchExists(t, source, "canceled-fork"))
+	if runtime.GOOS == "windows" {
+		return // The setup synchronization below uses a POSIX shell.
+	}
+	// Reset the restored edit before signaling so rollback can remove the clean fork.
+	marker := filepath.Join(t.TempDir(), "setup-started")
+	cfg := &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", SetupCommands: []string{"git checkout -- README.md && touch " + shellQuoteFork(marker) + " && exec sleep 30"}}}}
+	manager = worktree.New(git.NewWithContext(t.Context(), source), cfg)
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	canceledDst = filepath.Join(t.TempDir(), "canceled-after-create")
+	done := make(chan error, 1)
+	go func() {
+		_, forkErr := forkCheckpoint(ctx, manager, source, "canceled-after-create", canceledDst, item.Handoff, true, expected)
+		done <- forkErr
+	}()
+	started := false
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if _, statErr := os.Stat(marker); statErr == nil {
+			started = true
+			break
+		}
+	}
+	cancel()
+	err = <-done
+	require.True(t, started, "setup did not start: %v", err)
+	require.Error(t, err)
+	require.NoDirExists(t, canceledDst)
+	require.False(t, tuiTestBranchExists(t, source, "canceled-after-create"))
 }
 
 func TestCheckpointRollbackRemovesOnlyUnchangedFork(t *testing.T) {
