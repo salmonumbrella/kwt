@@ -46,15 +46,23 @@ func newCheckpointApplyCommand(jsonOutput *bool) *cobra.Command {
 			if *jsonOutput {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(p)
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Status: %s\nBase: %s\nTarget: %s\nCheckpoint tree: %s\nResult: %s\nDigest: %s\n", p.Status, p.Base, p.Target, p.Tree, p.Result, p.Digest)
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Status: %s\nBase: %s\nDigest: %s\n", p.Status, p.Base, p.Digest)
 			if err != nil {
 				return err
 			}
+			if p.Target != "" {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Target: %s\n", p.Target)
+			}
+			if p.Status == "clean" {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Checkpoint tree: %s\nResult: %s\nChanged paths: %d\n", p.Tree, p.Result, *p.ChangedPaths)
+			}
 			if p.Reason != "" {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", p.Reason, p.Message)
+			} else if p.Message != "" {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), p.Message)
 			}
 			for _, name := range p.Conflicts {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Conflict: %s\n", name)
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), formatConflictPath(name, p.ConflictPathEncoding))
 			}
 			if p.Untracked > 0 {
 				if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%d untracked file(s) were not saved.\n", p.Untracked); err != nil {
@@ -76,9 +84,12 @@ func newCheckpointApplyCommand(jsonOutput *bool) *cobra.Command {
 		}
 		publishFleetBestEffortForCommand(cmd, cfg)
 		if *jsonOutput {
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"status": "created", "path": result.Path, "branch": branch, "origin": "unreviewed", "untracked": result.Untracked})
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"status": "created", "path": result.Path, "branch": branch, "origin": "unreviewed", "untracked": result.Untracked, "changed_paths": result.ChangedPaths})
 		}
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Created %s on %s (origin: unreviewed). Run setup yourself after review.\n", result.Path, branch)
+		if err == nil && result.ChangedPaths == 0 {
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), "No changes to apply; the target already contains these edits.")
+		}
 		if err == nil && result.Untracked > 0 {
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%d untracked file(s) were not saved.\n", result.Untracked)
 		}
@@ -96,9 +107,17 @@ func newCheckpointApplyCommand(jsonOutput *bool) *cobra.Command {
 	return cmd
 }
 
+func formatConflictPath(name, encoding string) string {
+	if encoding != "" {
+		return fmt.Sprintf("Conflict (%s): %s", encoding, name)
+	}
+	return "Conflict: " + name
+}
+
 type checkpointApplyResult struct {
-	Path      string
-	Untracked int
+	Path         string
+	Untracked    int
+	ChangedPaths int
 }
 
 func applyCheckpoint(ctx context.Context, root, dir, id, onto, branch, target, digest string, cfg *models.Config) (checkpointApplyResult, error) {
@@ -133,7 +152,7 @@ func applyCheckpoint(ctx context.Context, root, dir, id, onto, branch, target, d
 		if err != nil {
 			return err
 		}
-		result = checkpointApplyResult{Path: created.Path, Untracked: cp.Untracked}
+		result = checkpointApplyResult{Path: created.Path, Untracked: cp.Untracked, ChangedPaths: len(delta.Paths())}
 		return nil
 	})
 	return result, err

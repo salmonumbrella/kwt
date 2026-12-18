@@ -1183,18 +1183,23 @@ func TestCheckpointApplyReportsOmissionsAndActionableHints(t *testing.T) {
 	text, err = run("apply", saved.ID, "--onto", "missing-revision", "--check")
 	require.NoError(t, err)
 	require.Contains(t, text, "Status: unable")
+	require.NotContains(t, text, "Target: ")
+	require.NotContains(t, text, "Result: ")
 	require.NotContains(t, text, "To create a fork:")
 	require.NoError(t, os.WriteFile(file, []byte("target\n"), 0644))
 	runTUITestGit(t, source, "commit", "-am", "conflict")
 	text, err = run("apply", saved.ID, "--onto", "HEAD", "--check")
 	require.NoError(t, err)
 	require.Contains(t, text, "Status: conflicted")
+	require.Contains(t, text, "CONFLICT")
+	require.NotContains(t, text, "Result: ")
 	require.NotContains(t, text, "To create a fork:")
 	require.NoError(t, os.WriteFile(file, []byte("saved\n"), 0644))
 	runTUITestGit(t, source, "commit", "-am", "already saved")
 	text, err = run("apply", saved.ID, "--onto", "HEAD", "--check")
 	require.NoError(t, err)
 	require.Contains(t, text, "Status: clean")
+	require.Contains(t, text, "Changed paths: 0")
 	require.Contains(t, text, "To create a fork:")
 	raw, err = run("--json", "apply", saved.ID, "--onto", "HEAD", "--check")
 	require.NoError(t, err)
@@ -1203,12 +1208,25 @@ func TestCheckpointApplyReportsOmissionsAndActionableHints(t *testing.T) {
 	beforeStatus := runTUITestGitOutput(t, source, "status", "--porcelain=v1")
 	created, err = run("--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", "already-present", "--expect-target", p.Target, "--expect-digest", p.Digest)
 	require.NoError(t, err, created)
-	var emptyResult struct{ Path, Origin string }
+	var emptyResult struct {
+		Path, Origin string
+		ChangedPaths *int `json:"changed_paths"`
+	}
 	require.NoError(t, json.Unmarshal([]byte(created), &emptyResult))
 	require.Equal(t, "unreviewed", emptyResult.Origin)
+	require.NotNil(t, emptyResult.ChangedPaths)
+	require.Zero(t, *emptyResult.ChangedPaths)
 	require.Equal(t, beforeHead, runTUITestGitOutput(t, emptyResult.Path, "rev-parse", "HEAD"))
 	require.Empty(t, runTUITestGitOutput(t, emptyResult.Path, "status", "--porcelain=v1"))
 	require.Equal(t, beforeHead, runTUITestGitOutput(t, source, "rev-parse", "HEAD"))
 	require.Equal(t, beforeStatus, runTUITestGitOutput(t, source, "status", "--porcelain=v1"))
 	require.NoFileExists(t, filepath.Join(emptyResult.Path, "SETUP"))
+	created, err = run("apply", saved.ID, "--onto", "HEAD", "--new-branch", "already-present-text", "--expect-target", p.Target, "--expect-digest", p.Digest)
+	require.NoError(t, err, created)
+	require.Contains(t, created, "No changes to apply")
+}
+
+func TestCheckpointApplyConflictPathLabels(t *testing.T) {
+	require.Equal(t, `Conflict (go-quoted): "bad-\xff"`, formatConflictPath(`"bad-\xff"`, "go-quoted"))
+	require.Equal(t, "Conflict: plain", formatConflictPath("plain", ""))
 }

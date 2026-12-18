@@ -362,7 +362,11 @@ func TestCheckpointApplyMergeSettingsMatchGit(t *testing.T) {
 				want = "conflicted"
 			}
 			require.Equal(t, want, p.Status, "%s", p.Message)
-			require.Equal(t, parts[0], p.Result)
+			if p.Status == "clean" {
+				require.Equal(t, parts[0], p.Result)
+			} else {
+				require.Empty(t, p.Result)
+			}
 			if code == 1 {
 				require.Equal(t, parts[1:len(parts)-1], p.Conflicts)
 			}
@@ -479,6 +483,105 @@ func TestCheckpointApplyConflictPathEncoding(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"plain"}, paths)
 	require.Empty(t, encoding)
+}
+
+func TestCheckpointApplyMergeMessageRecords(t *testing.T) {
+	records := [][]byte{[]byte("2"), []byte("old"), []byte("new"), []byte("CONFLICT (rename)"), []byte("rename message\n"), []byte("0"), []byte("notice"), []byte{'b', 0xff, 0x1b}}
+	message, err := parseMergeMessages(records)
+	require.NoError(t, err)
+	require.Equal(t, "rename message\n\"b\\xff\\x1b\"", message)
+	for _, bad := range [][][]byte{{[]byte("2"), []byte("only-one")}, {[]byte("-1")}, {[]byte("not-a-count")}} {
+		_, err := parseMergeMessages(bad)
+		require.Error(t, err)
+	}
+}
+
+func TestCheckpointApplyDirectorySplitConflictMessage(t *testing.T) {
+	requireApplyGit(t)
+	repo, dir := checkpointFixture(t)
+	require.NoError(t, repo.run("checkout", "--", "README.md"))
+	require.NoError(t, os.Mkdir(filepath.Join(repo.Path, "z"), 0755))
+	for _, name := range []string{"b", "c"} {
+		require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "z", name), []byte(name+"\n"), 0644))
+	}
+	require.NoError(t, repo.run("add", "z"))
+	require.NoError(t, repo.run("commit", "-m", "base"))
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "z", "d"), []byte("d\n"), 0644))
+	require.NoError(t, repo.run("add", "-N", "z/d"))
+	saved, err := SaveCheckpoint(t.Context(), repo.Path, dir, "edit", nil)
+	require.NoError(t, err)
+	cp, err := OpenCheckpoint(dir, saved.ID)
+	require.NoError(t, err)
+	require.NoError(t, repo.run("checkout", "-b", "saved-side"))
+	require.NoError(t, repo.run("add", "z/d"))
+	require.NoError(t, repo.run("commit", "-m", "saved"))
+	require.NoError(t, repo.run("checkout", "-"))
+	for _, name := range []string{"y", "w"} {
+		require.NoError(t, os.Mkdir(filepath.Join(repo.Path, name), 0755))
+	}
+	require.NoError(t, repo.run("mv", "z/b", "y/b"))
+	require.NoError(t, repo.run("mv", "z/c", "w/c"))
+	require.NoError(t, repo.run("commit", "-m", "split"))
+	command := exec.CommandContext(t.Context(), "git", "merge-tree", "--write-tree", "--name-only", "-z", "--merge-base="+cp.Base, "HEAD", "saved-side")
+	command.Dir = repo.Path
+	raw, mergeErr := command.Output()
+	var exit *exec.ExitError
+	require.ErrorAs(t, mergeErr, &exit)
+	require.Equal(t, 1, exit.ExitCode())
+	records := strings.Split(string(raw), "\x00")
+	require.GreaterOrEqual(t, len(records), 6)
+	require.Empty(t, records[1], "directory split has no conflicted-file entries")
+	require.Equal(t, "1", records[2], "Git -z informational record starts with its path count")
+	require.Contains(t, records[4], "directory rename")
+	require.Contains(t, records[5], "directory rename split")
+	t.Logf("Git -z records after tree: %#v", records[1:])
+	p, err := PreviewApply(t.Context(), repo.Path, cp, "HEAD")
+	require.NoError(t, err)
+	require.Equal(t, "conflicted", p.Status, p.Message)
+	require.Empty(t, p.Conflicts)
+	require.Contains(t, p.Message, "directory rename split")
+	require.Contains(t, p.Message, "rename z to")
+}
+
+func TestCheckpointApplyAttributesAvoidWholeTreeScan(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("git wrapper uses a shell")
+	}
+	requireApplyGit(t)
+	repo, cp := applyFixture(t)
+	real, err := exec.LookPath("git")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	// Only reject a recursive ls-tree, not diff-tree -r.
+	script := fmt.Sprintf("#!/bin/sh\ntree=; recursive=\nfor arg in \"$@\"; do case \"$arg\" in ls-tree) tree=y;; -r) recursive=y;; esac; done\n[ \"$tree$recursive\" != yy ] || exit 91\nexec '%s' \"$@\"\n", real)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	p, err := PreviewApply(t.Context(), repo.Path, cp, "HEAD")
+	require.NoError(t, err)
+	require.Equal(t, "clean", p.Status, p.Message)
+}
+
+func TestCheckpointApplyChecksNestedLiteralAttributesAcrossChunks(t *testing.T) {
+	requireApplyGit(t)
+	repo, _ := checkpointFixture(t)
+	dir := filepath.Join(repo.Path, "z[brackets]", "nested")
+	require.NoError(t, os.MkdirAll(dir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("*.txt merge=union\n"), 0644))
+	require.NoError(t, repo.run("add", "--", "."))
+	require.NoError(t, repo.run("commit", "-m", "nested attributes"))
+	g := git.NewCapture(t.Context(), repo.Path)
+	oid, err := g.RunCommand("rev-parse", "HEAD:z[brackets]/nested/.gitattributes")
+	require.NoError(t, err)
+	oid = strings.TrimSpace(oid)
+	paths := make([]string, 0, 201)
+	for i := 0; i < 200; i++ {
+		paths = append(paths, fmt.Sprintf("a%03d/file.txt", i))
+	}
+	paths = append(paths, "z[brackets]/nested/file.txt")
+	require.NoError(t, checkLocalMergeAttributes(t.Context(), g, nil, "HEAD", paths))
+	require.NoError(t, os.Remove(filepath.Join(repo.Path, ".git", "objects", oid[:2], oid[2:])))
+	err = checkLocalMergeAttributes(t.Context(), g, nil, "HEAD", paths)
+	require.ErrorContains(t, err, "target merge attributes are not available locally")
 }
 
 func TestCheckpointApplyCaptureEnvironment(t *testing.T) {

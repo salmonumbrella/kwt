@@ -698,8 +698,9 @@ kwt checkpoint apply ID --onto main --new-branch try-fix --expect-target TARGET 
 The check requires Git 2.45 or newer and returns `clean`, `conflicted`, or
 `unable` with exit status zero. JSON includes `id`, `status`, `digest`, `base`,
 and `untracked` (the number of omitted untracked files), plus `target`, `tree`
-(the checkpoint tree), and `result` (the merge tree) when available; conflicts
-include paths, and an unable result has `reason` and
+(the checkpoint tree), and `result` (the clean merge tree) when available.
+Clean results include `changed_paths`, the number of paths in the delta.
+Conflicts include paths and Git's diagnostic messages, and an unable result has `reason` and
 `message`. Reason codes are `unsupported_git`, `checkpoint_unusable`,
 `target_unavailable`, `unsupported_merge_config`,
 `unsupported_merge_attributes`, and `merge_failed`. Objects must already be
@@ -719,6 +720,8 @@ setup does not run. Review it and run any setup yourself; `kwt open` lets you
 acknowledge and open it but does not run setup.
 Both the check and creation report the number of untracked files omitted from
 the checkpoint; creation JSON includes this count as `untracked`.
+Creation also reports `changed_paths`; text output says when there are no edits
+to apply.
 
 The preview uses `git merge-tree` and the target commit's attributes. It
 refuses changed paths whose effective merge attributes differ because of user

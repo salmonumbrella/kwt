@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"go.kenn.io/kwt/internal/git"
@@ -31,6 +32,7 @@ type ApplyPreview struct {
 	Conflicts            []string `json:"conflicts,omitempty"`
 	ConflictPathEncoding string   `json:"conflict_path_encoding,omitempty"`
 	Untracked            int      `json:"untracked"`
+	ChangedPaths         *int     `json:"changed_paths,omitempty"`
 	handoff              *Handoff
 	delta                *CheckpointDelta
 }
@@ -40,6 +42,7 @@ func (p *ApplyPreview) unable(ctx context.Context, reason string, err error) (*A
 		return nil, ctx.Err()
 	}
 	p.Status, p.Reason, p.Message = "unable", reason, err.Error()
+	p.Result = ""
 	return p, nil
 }
 
@@ -134,7 +137,7 @@ func PreviewApply(ctx context.Context, root string, cp *Checkpoint, onto string)
 		return p.unable(ctx, "merge_failed", err)
 	}
 	args := append([]string{}, config.flags...)
-	args = append(args, "--attr-source="+p.Target, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", "--merge-base="+cp.Base)
+	args = append(args, "--attr-source="+p.Target, "merge-tree", "--write-tree", "--name-only", "-z", "--merge-base="+cp.Base)
 	args = append(args, config.options...)
 	args = append(args, p.Target, p.Tree)
 	var result patchBuffer
@@ -159,18 +162,32 @@ func PreviewApply(ctx context.Context, root string, cp *Checkpoint, onto string)
 	if _, err = hex.DecodeString(string(records[0])); err != nil {
 		return p.unable(ctx, "merge_failed", errors.New("invalid merge tree ID"))
 	}
-	p.Result = string(records[0])
 	if code == 0 && len(records) != 2 {
 		return p.unable(ctx, "merge_failed", errors.New("malformed clean merge output"))
 	}
 	if code == 1 {
 		p.Status = "conflicted"
-		p.Conflicts, p.ConflictPathEncoding, err = parseConflictPaths(records[1 : len(records)-1])
+		separator := -1
+		for i := 1; i < len(records)-1; i++ {
+			if len(records[i]) == 0 {
+				separator = i
+				break
+			}
+		}
+		if separator < 0 {
+			return p.unable(ctx, "merge_failed", errors.New("missing merge message separator"))
+		}
+		p.Conflicts, p.ConflictPathEncoding, err = parseConflictPaths(records[1:separator])
+		if err != nil {
+			return p.unable(ctx, "merge_failed", err)
+		}
+		p.Message, err = parseMergeMessages(records[separator+1 : len(records)-1])
 		if err != nil {
 			return p.unable(ctx, "merge_failed", err)
 		}
 		return p, nil
 	}
+	p.Result = string(records[0])
 	patch, err := handoffDiff(ctx, g, p.Target, p.Result, env)
 	if err != nil {
 		return p.unable(ctx, "merge_failed", err)
@@ -184,8 +201,32 @@ func PreviewApply(ctx context.Context, root string, cp *Checkpoint, onto string)
 		}
 	}
 	p.handoff, p.delta = b, delta
+	count := len(delta.Paths())
+	p.ChangedPaths = &count
 	p.Status = "clean"
 	return p, nil
+}
+
+func parseMergeMessages(records [][]byte) (string, error) {
+	var messages []string
+	for len(records) > 0 {
+		n, err := strconv.Atoi(string(records[0]))
+		if err != nil || n < 0 || n > len(records)-3 {
+			return "", errors.New("malformed merge message")
+		}
+		message := string(records[n+2])
+		unsafe := !utf8.ValidString(message) || strings.IndexFunc(message, func(r rune) bool {
+			return unicode.IsControl(r) && r != '\n' && r != '\t'
+		}) >= 0
+		if unsafe {
+			message = strconv.QuoteToASCII(message)
+		} else {
+			message = strings.TrimSuffix(message, "\n")
+		}
+		messages = append(messages, message)
+		records = records[n+3:]
+	}
+	return strings.Join(messages, "\n"), nil
 }
 
 // Quote every path if any path is not UTF-8, so the encoding is unambiguous.
@@ -341,26 +382,41 @@ func checkLocalMergeAttributes(ctx context.Context, g *git.Git, env map[string]s
 			i += next + 1
 		}
 	}
-	raw, err := handoffOutput(ctx, g, nil, env, "ls-tree", "-r", "-z", target)
-	if err != nil {
-		return err
+	pathsWanted := make([]string, 0, len(wanted))
+	for name := range wanted {
+		pathsWanted = append(pathsWanted, name)
 	}
-	if len(raw) > 0 && raw[len(raw)-1] != 0 {
-		return errors.New("malformed attribute tree listing")
-	}
+	sort.Strings(pathsWanted)
 	var ids []string
-	for _, record := range bytes.Split(raw, []byte{0}) {
-		if len(record) == 0 {
-			continue
+	for start := 0; start < len(pathsWanted); {
+		end, size := start, 0
+		for end < len(pathsWanted) && (end == start || (end-start < 128 && size+len(pathsWanted[end])+1 <= 12000)) {
+			size += len(pathsWanted[end]) + 1
+			end++
 		}
-		meta, name, ok := bytes.Cut(record, []byte{'\t'})
-		fields := strings.Fields(string(meta))
-		if !ok || len(fields) != 3 {
-			return errors.New("malformed attribute tree record")
+		args := []string{"--literal-pathspecs", "ls-tree", "-z", "--full-tree", target, "--"}
+		args = append(args, pathsWanted[start:end]...)
+		raw, err := handoffOutput(ctx, g, nil, env, args...)
+		if err != nil {
+			return err
 		}
-		if wanted[string(name)] && fields[1] == "blob" && (fields[0] == "100644" || fields[0] == "100755") {
-			ids = append(ids, fields[2])
+		if len(raw) > 0 && raw[len(raw)-1] != 0 {
+			return errors.New("malformed attribute tree listing")
 		}
+		for _, record := range bytes.Split(raw, []byte{0}) {
+			if len(record) == 0 {
+				continue
+			}
+			meta, name, ok := bytes.Cut(record, []byte{'\t'})
+			fields := strings.Fields(string(meta))
+			if !ok || len(fields) != 3 {
+				return errors.New("malformed attribute tree record")
+			}
+			if wanted[string(name)] && fields[1] == "blob" && (fields[0] == "100644" || fields[0] == "100755") {
+				ids = append(ids, fields[2])
+			}
+		}
+		start = end
 	}
 	if len(ids) == 0 {
 		return nil
