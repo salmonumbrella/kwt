@@ -472,6 +472,11 @@ func (c *Client) Send(ctx context.Context, address, expected, message string) (*
 		if terminal.State != "live" {
 			return fmt.Errorf("terminal is not live")
 		}
+		for _, child := range terminal.Records {
+			if child.State == "blocked" || (child.State == "waiting" && child.Kind == "permission") {
+				return fmt.Errorf("child record is blocked or waiting on permission; inspect the terminal before sending")
+			}
+		}
 		err = s.call(ctx, "terminal.send", map[string]string{"terminal": address, "text": message, "if": expected}, &result)
 		if err != nil {
 			if failure, ok := errors.AsType[*RPCError](err); ok {

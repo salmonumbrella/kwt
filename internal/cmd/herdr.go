@@ -64,6 +64,10 @@ func newHerdrSendCommand(client herdrClient) *cobra.Command {
 	var asJSON bool
 	command := &cobra.Command{
 		Use: "send <address> --if idle -- <message>", Short: "Send a follow-up when an agent is idle",
+		Long: `Send a follow-up guarded by Core's terminal-level idle status.
+kwt refuses if a child record is blocked or waiting on permission, but child
+status can change after this check. Core's atomic guard does not cover child
+records, so a message may still reach a child permission prompt.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 2 || cmd.ArgsLenAtDash() != 1 {
 				return fmt.Errorf("provide one address and one message after --")
@@ -76,10 +80,14 @@ func newHerdrSendCommand(client herdrClient) *cobra.Command {
 				return err
 			}
 			if asJSON {
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+				err = json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+			} else {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Sent to Core terminal %s (turn %d); delivery does not confirm work started\n", result.Address, result.Turn)
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Sent to Core terminal %s (turn %d); delivery does not confirm work started\n", result.Address, result.Turn)
-			return err
+			if err != nil {
+				return fmt.Errorf("delivery succeeded, but displaying the result failed; inspect the terminal before retrying: %w", err)
+			}
+			return nil
 		}),
 	}
 	command.Flags().StringVar(&expected, "if", "", "Required expected agent status: idle")

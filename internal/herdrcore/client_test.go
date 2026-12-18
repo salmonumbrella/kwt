@@ -920,53 +920,44 @@ func TestGetManagedExact(t *testing.T) {
 }
 
 func TestSendGuardedRPC(t *testing.T) {
-	for _, tc := range []struct{ name, reply, want string }{
-		{"success", `{"result":{"turn":4,"status":"idle","started":null}}`, ""},
-		{"changed", `{"error":{"code":-32000,"message":"status changed","data":{"kind":"status_mismatch"}}}`, "status_mismatch"},
-		{"missing status", `{"error":{"code":-32000,"message":"no status","data":{"kind":"status_mismatch"}}}`, "status_mismatch"},
-		{"unsupported guard", `{"error":{"code":-32602,"message":"invalid guard","data":{"kind":"invalid_params"}}}`, "Core rejected the idle guard; check your Core version"},
-		{"not found", `{"error":{"code":-32000,"message":"-secret","data":{"kind":"not_found"}}}`, "not_found"},
-		{"other rejection", `{"error":{"code":-32000,"message":"-secret"}}`, "Core rejected delivery"},
-		{"blocked", `{"error":{"code":-32000,"message":"blocked","data":{"kind":"blocked"}}}`, "blocked"},
-		{"lost", "", "inspect the terminal before retrying"},
+	for _, tc := range []struct {
+		name, kind, want string
+		missing, lost    bool
+	}{
+		{name: "success"},
+		{name: "changed", kind: "status_mismatch", want: "status_mismatch"},
+		{name: "missing status", kind: "status_mismatch", want: "status_mismatch", missing: true},
+		{name: "unsupported guard", kind: "invalid_params", want: "Core rejected the idle guard; check your Core version"},
+		{name: "not found", kind: "not_found", want: "not_found"},
+		{name: "other rejection", kind: "other", want: "Core rejected delivery"},
+		{name: "blocked", kind: "blocked", want: "blocked"},
+		{name: "lost", lost: true, want: "inspect the terminal before retrying"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clientConn, peer := net.Pipe()
-			requests := make(chan map[string]any, 3)
-			go func() {
-				defer peer.Close()
-				scan := bufio.NewScanner(peer)
-				for scan.Scan() {
-					var request map[string]any
-					_ = json.Unmarshal(scan.Bytes(), &request)
-					requests <- request
-					id := int(request["id"].(float64))
-					switch request["method"] {
-					case "hello":
-						fmt.Fprintf(peer, `{"id":%d,"result":{"generation":1}}`+"\n", id)
-					case "terminal.get":
-						status := `,"status":{"state":"idle"}`
-						if tc.name == "missing status" {
-							status = ""
-						}
-						fmt.Fprintf(peer, `{"id":%d,"result":{"address":"t7","state":"live","labels":{"kwt.managed":"true"}%s}}`+"\n", id, status)
-					case "terminal.send":
-						if tc.reply != "" {
-							fmt.Fprintf(peer, `{"id":%d,%s`+"\n", id, tc.reply[1:])
-						}
-						return
-					}
-				}
-			}()
-			client := &Client{connect: func(ctx context.Context, _ []string) (*session, error) {
-				return newSession(ctx, clientConn, clientConn, clientConn.Close)
-			}}
+			fake := StartFakeCore(t)
+			terminal := Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true"}, Records: map[string]Status{"child": {State: "idle"}}}
+			if !tc.missing {
+				terminal.Status = &Status{State: "idle"}
+			}
+			fake.Add(terminal)
+			fake.sendReply = map[string]any{"turn": 4, "status": "idle", "started": nil}
+			if tc.kind != "" {
+				fake.Fail("terminal.send", &RPCError{Kind: tc.kind, Message: "-secret"})
+			}
+			fake.dropSend.Store(tc.lost)
+			client, _ := standaloneClient(t, fake)
 			result, err := client.Send(t.Context(), "t7", "idle", "-secret")
-			<-requests
-			<-requests
-			request := <-requests
-			params := request["params"].(map[string]any)
-			if request["method"] != "terminal.send" || params["terminal"] != "t7" || params["if"] != "idle" || params["text"] != "-secret" || params["force"] != nil {
+			fake.mu.Lock()
+			params := slices.Clone(fake.sendParams)
+			fake.mu.Unlock()
+			if len(params) != 1 {
+				t.Fatalf("send requests: %d", len(params))
+			}
+			var request map[string]any
+			if err := json.Unmarshal(params[0], &request); err != nil {
+				t.Fatal(err)
+			}
+			if request["terminal"] != "t7" || request["if"] != "idle" || request["text"] != "-secret" || request["force"] != nil || len(request) != 3 {
 				t.Fatalf("request: %#v", request)
 			}
 			if tc.want == "" {
@@ -1023,6 +1014,30 @@ func TestSendRejectsGuardBeforeConnecting(t *testing.T) {
 			}
 			if guard == "done" && !strings.Contains(err.Error(), "--if done is not supported") {
 				t.Fatalf("error: %v", err)
+			}
+		})
+	}
+}
+
+func TestSendRejectsBlockedChild(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status Status
+	}{
+		{"permission", Status{State: "blocked", Kind: "permission"}},
+		{"question", Status{State: "blocked", Kind: "question"}},
+		{"permission kind", Status{State: "waiting", Kind: "permission"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			fake.Add(Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true"}, Status: &Status{State: "idle"}, Records: map[string]Status{"other": {State: "idle"}, "child": tc.status}})
+			client, _ := standaloneClient(t, fake)
+			_, err := client.Send(t.Context(), "t7", "idle", "hello")
+			if err == nil || !strings.Contains(err.Error(), "child") || !strings.Contains(err.Error(), "blocked") {
+				t.Fatalf("expected clear child refusal, got %v", err)
+			}
+			if fake.Calls("terminal.send") != 0 {
+				t.Fatal("sent despite blocked child")
 			}
 		})
 	}

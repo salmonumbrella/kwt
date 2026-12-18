@@ -625,3 +625,29 @@ func TestHerdrSendJSON(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	assert.JSONEq(t, `{"address":"t7","turn":0,"status":null,"started":null}`, out.String())
 }
+
+type sendFailWriter struct{ err error }
+
+func (w sendFailWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestHerdrSendOutputFailure(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	for _, jsonOutput := range []bool{false, true} {
+		t.Run(fmt.Sprintf("json=%t", jsonOutput), func(t *testing.T) {
+			failure := errors.New("output failed")
+			cmd := newHerdrCommand(&fakeHerdrClient{})
+			cmd.SetOut(sendFailWriter{err: failure})
+			cmd.SetContext(t.Context())
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			args := []string{"send", "t7", "--if", "idle"}
+			if jsonOutput {
+				args = append(args, "--json")
+			}
+			cmd.SetArgs(append(args, "--", "hello"))
+			err := cmd.Execute()
+			require.ErrorIs(t, err, failure)
+			assert.Contains(t, err.Error(), "delivery succeeded")
+			assert.Contains(t, err.Error(), "inspect the terminal before retrying")
+		})
+	}
+}

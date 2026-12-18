@@ -1844,13 +1844,16 @@ terminal at an exact local address, only if Core still observes the requested
 agent status. `--if idle` is required. Only `idle` is accepted today: Core's
 `terminal.send` status guard supports `idle` and `working`, and has no `done`.
 A program that reports `done` after a turn can't be sent to with `send`;
-`--if done` is refused locally and nothing is sent. kwt doesn't check the status
-itself and then send, because the status can change between the check and
-delivery. Control characters in messages are refused. Core can reject a
-blocked or changed status; missing status also cannot satisfy the guard. JSON
+`--if done` is refused locally and nothing is sent. Core's atomic guard covers
+the terminal's own status, not child `records`. kwt checks those records and
+refuses if any child is blocked or waiting on permission, but child status may
+change between that check and delivery. A message can therefore still reach a
+child permission prompt; an atomic child guard requires Core support. Control
+characters in messages are refused. Core can reject a blocked or changed terminal
+status; missing status also cannot satisfy the guard. JSON
 returns `address`, `turn`, the observed `status`, and nullable `started`.
-Delivery alone does not confirm the program started work. If the reply is lost,
-inspect the terminal before retrying.
+Delivery alone does not confirm the program started work. If the reply is lost
+or displaying the result fails, inspect the terminal before retrying.
 
 `attach`, `kill`, and `rename` treat Core addresses such as `t7` and `t1b` as
 exact. If `t7` disappears, `kwt herdr kill t7` fails even if another terminal
