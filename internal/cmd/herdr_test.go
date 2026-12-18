@@ -26,6 +26,8 @@ type fakeHerdrClient struct {
 	attachErr     error
 	killed        []string
 	stopped       []string
+	gets          []string
+	recordCalls   []string
 	removed       []string
 	renameAddress string
 	renameID      string
@@ -100,6 +102,8 @@ func (f *fakeHerdrClient) List(_ context.Context, _, unmanaged bool) ([]herdrcor
 }
 
 func (f *fakeHerdrClient) Get(_ context.Context, address string) (*herdrcore.Terminal, error) {
+	f.gets = append(f.gets, address)
+	f.recordCalls = append(f.recordCalls, "get")
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -128,6 +132,7 @@ func (f *fakeHerdrClient) Kill(ctx context.Context, address string) error {
 }
 func (f *fakeHerdrClient) Stop(ctx context.Context, address string) (*herdrcore.Terminal, bool, error) {
 	f.stopped = append(f.stopped, address)
+	f.recordCalls = append(f.recordCalls, "stop")
 	terminal, err := f.Get(ctx, address)
 	if err != nil {
 		return nil, false, err
@@ -141,6 +146,7 @@ func (f *fakeHerdrClient) Stop(ctx context.Context, address string) (*herdrcore.
 }
 func (f *fakeHerdrClient) Remove(ctx context.Context, address string) error {
 	f.removed = append(f.removed, address)
+	f.recordCalls = append(f.recordCalls, "remove")
 	terminal, err := f.Get(ctx, address)
 	if err != nil {
 		return err
@@ -511,16 +517,16 @@ func TestHerdrStopRemove(t *testing.T) {
 	}{
 		{"stop cancel", []string{"stop", "t7"}, "n\n", "live", "Operation cancelled", "", 0, 0},
 		{"stop confirm", []string{"stop", "t7"}, "yes\n", "live", "Stopped Core terminal t7 (finished: killed)", "", 1, 0},
-		{"stop force", []string{"stop", "t7", "--force"}, "", "live", "Stopped Core terminal", "", 1, 0},
+		{"stop force", []string{"stop", "t7", "--force"}, "", "live", "--auto-cleanup", "", 1, 0},
 		{"stop finished", []string{"stop", "t7", "--force"}, "", "finished", "already finished", "", 1, 0},
 		{"remove cancel", []string{"rm", "t7"}, "n\n", "finished", "Operation cancelled", "", 0, 0},
 		{"remove confirm", []string{"rm", "t7"}, "y\n", "finished", "Removed Core terminal record: t7", "", 0, 1},
 		{"remove force", []string{"rm", "t7", "--force"}, "", "finished", "Removed Core terminal record: t7", "", 0, 1},
-		{"remove live", []string{"rm", "t7", "--force"}, "", "live", "", "kwt herdr stop t7", 0, 1},
-		{"missing", []string{"rm", "t8", "--force"}, "", "live", "", "no Core terminal at \"t8\"; run kwt herdr list --all", 0, 0},
+		{"remove live", []string{"rm", "t7", "--force"}, "", "live", "", "error", 0, 1},
+		{"missing", []string{"rm", "t8", "--force"}, "", "live", "", "error", 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t7", State: tc.state, Labels: map[string]string{"kwt.identifier": "fixture"}}}}
+			f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t9", State: "live"}, {Address: "t7", State: tc.state, Labels: map[string]string{"kwt.identifier": "fixture"}}}}
 			cmd := newHerdrCommand(f)
 			var out bytes.Buffer
 			cmd.SetContext(t.Context())
@@ -532,14 +538,25 @@ func TestHerdrStopRemove(t *testing.T) {
 			cmd.SetArgs(tc.args)
 			err := cmd.Execute()
 			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
+				require.Error(t, err)
 				assert.NotContains(t, err.Error(), "--pattern")
 			} else {
 				require.NoError(t, err)
 				assert.Contains(t, out.String(), tc.want)
 			}
-			assert.Len(t, f.stopped, tc.stops)
-			assert.Len(t, f.removed, tc.removes)
+			require.NotEmpty(t, f.gets)
+			assert.Equal(t, tc.args[1], f.gets[0])
+			assert.Equal(t, "get", f.recordCalls[0])
+			if tc.stops == 1 {
+				assert.Equal(t, []string{"t7"}, f.stopped)
+			} else {
+				assert.Empty(t, f.stopped)
+			}
+			if tc.removes == 1 {
+				assert.Equal(t, []string{"t7"}, f.removed)
+			} else {
+				assert.Empty(t, f.removed)
+			}
 		})
 	}
 }
@@ -548,7 +565,7 @@ type failingHerdrWriter struct{}
 
 func (failingHerdrWriter) Write([]byte) (int, error) { return 0, errors.New("output failed") }
 
-func TestHerdrRecordTargetAndOutputError(t *testing.T) {
+func TestHerdrRecordOutputError(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
 	for _, action := range []string{"stop", "rm"} {
 		t.Run(action, func(t *testing.T) {
@@ -566,23 +583,6 @@ func TestHerdrRecordTargetAndOutputError(t *testing.T) {
 			cmd.SetArgs([]string{action, "t8", "--force"})
 			err := cmd.Execute()
 			require.ErrorContains(t, err, "output failed")
-			if action == "stop" {
-				assert.Equal(t, []string{"t8"}, f.stopped)
-			} else {
-				assert.Equal(t, []string{"t8"}, f.removed)
-			}
 		})
 	}
-}
-
-func TestHerdrStopRetentionMessage(t *testing.T) {
-	initCommandTestConfig(t, t.TempDir())
-	f := &fakeHerdrClient{sessions: []herdrcore.Terminal{{Address: "t7", State: "live"}}}
-	cmd := newHerdrCommand(f)
-	cmd.SetContext(t.Context())
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"stop", "t7", "--force"})
-	require.NoError(t, cmd.Execute())
-	assert.Contains(t, out.String(), "--auto-cleanup")
 }

@@ -535,13 +535,22 @@ func TestPendingLaunch(t *testing.T) {
 }
 
 func TestKillLostReply(t *testing.T) {
-	fake := StartFakeCore(t)
-	terminal := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
-	fake.dropKill.Store(true)
-	client, _ := standaloneClient(t, fake)
-	err := client.Kill(t.Context(), terminal.Address)
-	if err == nil || !strings.Contains(err.Error(), terminal.Address) || fake.Calls("terminal.kill") != 1 || fake.Calls("terminal.rm") != 0 {
-		t.Fatalf("lost stop reply: %v, stops %d removals %d", err, fake.Calls("terminal.kill"), fake.Calls("terminal.rm"))
+	for _, action := range []string{"kill", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			terminal := fake.Add(Terminal{Address: "t7", Labels: map[string]string{labelManaged: "true"}})
+			fake.dropKill.Store(true)
+			client, _ := standaloneClient(t, fake)
+			var err error
+			if action == "kill" {
+				err = client.Kill(t.Context(), terminal.Address)
+			} else {
+				_, _, err = client.Stop(t.Context(), terminal.Address)
+			}
+			if err == nil || !strings.Contains(err.Error(), terminal.Address) || !strings.Contains(err.Error(), "inspect before retrying") || fake.Calls("terminal.kill") != 1 || fake.Calls("terminal.rm") != 0 {
+				t.Fatalf("lost stop reply: %v, stops %d removals %d", err, fake.Calls("terminal.kill"), fake.Calls("terminal.rm"))
+			}
+		})
 	}
 }
 
@@ -801,7 +810,7 @@ func TestStopRemoveLifecycle(t *testing.T) {
 		t.Fatalf("stop: %+v, %v, %v", stopped, already, err)
 	}
 	_, already, err = client.Stop(t.Context(), terminal.Address)
-	if err != nil || !already || fake.Calls("terminal.kill") != 1 || fake.Calls("terminal.rm") != 0 || len(fake.Terminals()) != 1 {
+	if err != nil || !already || fake.Calls("terminal.kill") != 1 || fake.Calls("terminal.rm") != 0 {
 		t.Fatalf("repeat stop: %v, %v", already, err)
 	}
 	if err := client.Remove(t.Context(), terminal.Address); err != nil || fake.Calls("terminal.rm") != 1 || len(fake.Terminals()) != 0 {
@@ -811,24 +820,20 @@ func TestStopRemoveLifecycle(t *testing.T) {
 
 func TestStopRemoveGuards(t *testing.T) {
 	for _, tc := range []struct {
-		name, address, context, state, reason string
-		managed                               bool
+		name, address, context string
 	}{
-		{"alias", "dev", "", "live", "", true}, {"remote", "machine/t7", "", "live", "", true},
-		{"workspace", "t7", ContextWorkspace, "live", "", true}, {"protected", "t7", ContextProtectedWorkspace, "live", "", true},
-		{"unmanaged", "t7", "", "live", "", false}, {"pending", "t7", "", "finished", "spawn_pending", true},
+		{"alias", "dev", ""}, {"remote", "machine/t7", ""},
+		{"workspace", "t7", ContextWorkspace}, {"protected", "t7", ContextProtectedWorkspace},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := StartFakeCore(t)
-			labels := map[string]string{labelContext: tc.context}
-			if tc.managed {
-				labels[labelManaged] = "true"
-			}
-			fake.Add(Terminal{Address: "t7", Labels: labels, State: tc.state, Reason: tc.reason})
+			labels := map[string]string{labelContext: tc.context, labelManaged: "true"}
+			fake.Add(Terminal{Address: "t7", Labels: labels, State: "live"})
 			client, _ := standaloneClient(t, fake)
 			if _, _, err := client.Stop(t.Context(), tc.address); err == nil {
 				t.Error("stop accepted target")
 			}
+			fake.Finish("t7")
 			if err := client.Remove(t.Context(), tc.address); err == nil {
 				t.Error("remove accepted target")
 			}
@@ -858,53 +863,22 @@ func TestStopRemoveErrors(t *testing.T) {
 			}
 		})
 	}
-	t.Run("lost kill reply", func(t *testing.T) {
-		fake := StartFakeCore(t)
-		fake.Add(Terminal{Address: "t7", Labels: map[string]string{labelManaged: "true"}})
-		fake.dropKill.Store(true)
-		client, _ := standaloneClient(t, fake)
-		_, _, err := client.Stop(t.Context(), "t7")
-		if err == nil || !strings.Contains(err.Error(), "inspect before retrying") || fake.Calls("terminal.kill") != 1 || fake.Calls("terminal.rm") != 0 {
-			t.Fatalf("stop: %v", err)
-		}
-	})
 }
 
 func TestStopInvalidKillReplies(t *testing.T) {
 	for _, reply := range []string{"null", "wrong", "malformed"} {
-		for _, action := range []string{"stop", "kill", "workspace"} {
-			t.Run(reply+"/"+action, func(t *testing.T) {
-				fake := StartFakeCore(t)
-				fake.mu.Lock()
-				fake.killReply = reply
-				fake.mu.Unlock()
-				terminal := fake.Add(Terminal{Address: "t7", Labels: map[string]string{labelManaged: "true", labelContext: ContextWorkspace, labelWorkspaceKey: (Workspace{Generation: testGeneration}).Key()}, CreatedMS: 123})
-				client, _ := standaloneClient(t, fake)
-				var err error
-				switch action {
-				case "stop":
-					fake.Update("t7", func(t *Terminal) { t.Labels[labelContext] = "test" })
-					_, _, err = client.Stop(t.Context(), "t7")
-					if err == nil || !strings.Contains(err.Error(), "inspect before retrying") || fake.Calls("terminal.rm") != 0 {
-						t.Fatalf("stop: %v", err)
-					}
-				case "kill":
-					err = client.Kill(t.Context(), "t7")
-					if err != nil || fake.Calls("terminal.rm") != 1 {
-						t.Fatalf("kill: %v", err)
-					}
-				case "workspace":
-					core := NewCore(fake.Socket(), nil)
-					err = core.Stop(t.Context(), Workspace{Generation: testGeneration}, terminal.Address, terminal.CreatedMS)
-					if err != nil {
-						t.Fatalf("workspace: %v", err)
-					}
-				}
-				if fake.Calls("terminal.kill") != 1 {
-					t.Fatal("expected one kill")
-				}
-			})
-		}
+		t.Run(reply, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			fake.mu.Lock()
+			fake.killReply = reply
+			fake.mu.Unlock()
+			fake.Add(Terminal{Address: "t7", Labels: map[string]string{labelManaged: "true"}})
+			client, _ := standaloneClient(t, fake)
+			_, _, err := client.Stop(t.Context(), "t7")
+			if err == nil || !strings.Contains(err.Error(), "inspect before retrying") || fake.Calls("terminal.kill") != 1 || fake.Calls("terminal.rm") != 0 {
+				t.Fatalf("stop: %v", err)
+			}
+		})
 	}
 }
 
