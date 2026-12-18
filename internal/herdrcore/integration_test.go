@@ -164,8 +164,19 @@ func TestCoreLifecycleIntegration(t *testing.T) {
 	if err != nil || output == nil || output.Address != live.Address || !strings.Contains(output.Text, "live-fixture-ready") || strings.Contains(output.Text, "core-fixture-ready") {
 		t.Fatalf("live read included unexpected output: %+v: %v", output, err)
 	}
-	if err := c.Kill(t.Context(), live.Address); err != nil {
-		t.Fatal(err)
+	kwtCLI := func(args ...string) ([]byte, error) {
+		command := exec.CommandContext(t.Context(), binary, args...)
+		command.Env = strippedEnvironment(nil)
+		return command.CombinedOutput()
+	}
+	if result, err := kwtCLI("herdr", "stop", live.Address, "--force"); err != nil || !strings.Contains(string(result), "Stopped Core terminal") {
+		t.Fatalf("stop through kwt: %v: %s", err, result)
+	}
+	if result, err := kwtCLI("herdr", "read", live.Address); err != nil || !strings.Contains(string(result), "live-fixture-ready") {
+		t.Fatalf("read through kwt: %v: %s", err, result)
+	}
+	if result, err := kwtCLI("herdr", "rm", live.Address, "--force"); err != nil || !strings.Contains(string(result), "Removed Core terminal record") {
+		t.Fatalf("remove through kwt: %v: %s", err, result)
 	}
 	if err := c.Kill(t.Context(), completed.Address); err != nil {
 		t.Fatal(err)

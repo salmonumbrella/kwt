@@ -28,6 +28,7 @@ type TestingT interface {
 // methods kwt uses on a Unix socket, with Core's naming and removal rules.
 type FakeCore struct {
 	dropKill    atomic.Bool
+	killReply   string
 	dropRead    atomic.Bool
 	mu          sync.Mutex
 	socket      string
@@ -386,6 +387,14 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 			return nil, notFound
 		}
 		t.State, t.Reason = "finished", "killed"
+		switch f.killReply {
+		case "null":
+			return nil, nil
+		case "wrong":
+			return Terminal{Address: "t99"}, nil
+		case "malformed":
+			return "invalid", nil
+		}
 		return *t, nil
 	case "terminal.rm":
 		t := f.find(params.Terminal)

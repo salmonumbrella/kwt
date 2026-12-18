@@ -202,6 +202,17 @@ func (s *session) kill(ctx context.Context, address string) error {
 	return s.call(ctx, "terminal.kill", map[string]string{"terminal": address}, nil)
 }
 
+func (s *session) killTerminal(ctx context.Context, address string) (*Terminal, error) {
+	var terminal Terminal
+	if err := s.call(ctx, "terminal.kill", map[string]string{"terminal": address}, &terminal); err != nil {
+		return nil, err
+	}
+	if terminal.Address != address {
+		return nil, fmt.Errorf("herdr Core returned terminal %q for %q", terminal.Address, address)
+	}
+	return &terminal, nil
+}
+
 func (s *session) subscribe(ctx context.Context) error {
 	return s.call(ctx, "events.subscribe", map[string]any{}, nil)
 }
@@ -239,9 +250,13 @@ func (s *session) changes(ctx context.Context, dirty chan<- struct{}, onNotifica
 	}
 }
 
+func (s *session) rm(ctx context.Context, address string) error {
+	return s.call(ctx, "terminal.rm", map[string]string{"terminal": address}, nil)
+}
+
 // remove deletes a finished record. A record already gone is not an error.
 func (s *session) remove(ctx context.Context, address string) error {
-	err := s.call(ctx, "terminal.rm", map[string]string{"terminal": address}, nil)
+	err := s.rm(ctx, address)
 	if IsKind(err, "not_found") {
 		return nil
 	}

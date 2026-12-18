@@ -316,6 +316,23 @@ func missingAddressError(address string) error {
 	return fmt.Errorf("no matching Core terminal at %q; use --pattern to search labels and names", address)
 }
 
+// Get returns one exact kwt-managed terminal.
+func (c *Client) Get(ctx context.Context, address string) (*Terminal, error) {
+	if !IsAddress(address) {
+		return nil, fmt.Errorf("a local Core terminal address is required")
+	}
+	var terminal *Terminal
+	err := c.do(ctx, nil, func(s *session) error {
+		var err error
+		terminal, err = getManaged(ctx, s, address)
+		return err
+	})
+	if IsKind(err, "not_found") {
+		return nil, fmt.Errorf("no Core terminal at %q; run kwt herdr list --all: %w", address, err)
+	}
+	return terminal, err
+}
+
 // Resolve never falls back from a stale Core address to a label match.
 // With patternOnly, even an address searches just identifiers, contexts and names.
 func Resolve(terminals []Terminal, pattern string, patternOnly bool) (*Terminal, error) {
@@ -459,6 +476,67 @@ func (c *Client) Kill(ctx context.Context, address string) error {
 		// Core's --rm may already have removed the record.
 		if err := s.remove(ctx, address); err != nil {
 			return fmt.Errorf("remove Core terminal %s (inspect before retrying): %w", address, err)
+		}
+		return nil
+	})
+}
+
+// Stop ends a standalone terminal while preserving its record.
+func (c *Client) Stop(ctx context.Context, address string) (*Terminal, bool, error) {
+	if !IsAddress(address) {
+		return nil, false, fmt.Errorf("a local Core terminal address is required")
+	}
+	var terminal *Terminal
+	var already bool
+	err := c.do(ctx, nil, func(s *session) error {
+		var err error
+		terminal, err = getManaged(ctx, s, address)
+		if err != nil {
+			return err
+		}
+		if ReservedContext(terminal.Context()) {
+			return fmt.Errorf("workspace terminals cannot be stopped with kwt herdr stop")
+		}
+		if err := terminal.checkLaunch(); err != nil {
+			return err
+		}
+		if terminal.Finished() {
+			already = true
+			return nil
+		}
+		terminal, err = s.killTerminal(ctx, address)
+		if err != nil {
+			return fmt.Errorf("stop Core terminal %s (inspect before retrying): %w", address, err)
+		}
+		return nil
+	})
+	return terminal, already, err
+}
+
+// Remove discards a finished standalone terminal record without stopping it.
+func (c *Client) Remove(ctx context.Context, address string) error {
+	if !IsAddress(address) {
+		return fmt.Errorf("a local Core terminal address is required")
+	}
+	return c.do(ctx, nil, func(s *session) error {
+		terminal, err := getManaged(ctx, s, address)
+		if err != nil {
+			return err
+		}
+		if ReservedContext(terminal.Context()) {
+			return fmt.Errorf("workspace terminals cannot be removed with kwt herdr rm")
+		}
+		if err := terminal.checkLaunch(); err != nil {
+			return err
+		}
+		if !terminal.Finished() {
+			return fmt.Errorf("Core terminal %s is live; use kwt herdr stop %s first", address, address)
+		}
+		if err := s.rm(ctx, address); err != nil {
+			if IsKind(err, "not_found") {
+				return fmt.Errorf("record no longer exists; check kwt herdr list --all: %w", err)
+			}
+			return err
 		}
 		return nil
 	})

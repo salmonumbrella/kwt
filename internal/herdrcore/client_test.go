@@ -500,7 +500,7 @@ func TestPendingLaunch(t *testing.T) {
 				t.Fatal(err)
 			}
 			fake.Update(terminal.Address, func(t *Terminal) { t.State, t.Reason = "finished", "spawn_pending" })
-			for _, action := range []func(context.Context, string) error{client.Attach, client.Kill, func(ctx context.Context, address string) error { _, err := client.Read(ctx, address, 0); return err }} {
+			for _, action := range []func(context.Context, string) error{client.Attach, client.Kill, client.Remove, func(ctx context.Context, address string) error { _, _, err := client.Stop(ctx, address); return err }, func(ctx context.Context, address string) error { _, err := client.Read(ctx, address, 0); return err }} {
 				err := action(t.Context(), selected.Address)
 				if err == nil || !strings.Contains(err.Error(), "pending") || !strings.Contains(err.Error(), "hc get t7") || strings.Contains(err.Error(), "finished") {
 					t.Errorf("pending launch: %v", err)
@@ -535,13 +535,22 @@ func TestPendingLaunch(t *testing.T) {
 }
 
 func TestKillLostReply(t *testing.T) {
-	fake := StartFakeCore(t)
-	terminal := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
-	fake.dropKill.Store(true)
-	client, _ := standaloneClient(t, fake)
-	err := client.Kill(t.Context(), terminal.Address)
-	if err == nil || !strings.Contains(err.Error(), terminal.Address) || fake.Calls("terminal.kill") != 1 || fake.Calls("terminal.rm") != 0 {
-		t.Fatalf("lost stop reply: %v, stops %d removals %d", err, fake.Calls("terminal.kill"), fake.Calls("terminal.rm"))
+	for _, action := range []string{"kill", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			terminal := fake.Add(Terminal{Address: "t7", Labels: map[string]string{labelManaged: "true"}})
+			fake.dropKill.Store(true)
+			client, _ := standaloneClient(t, fake)
+			var err error
+			if action == "kill" {
+				err = client.Kill(t.Context(), terminal.Address)
+			} else {
+				_, _, err = client.Stop(t.Context(), terminal.Address)
+			}
+			if err == nil || !strings.Contains(err.Error(), terminal.Address) || !strings.Contains(err.Error(), "inspect before retrying") || fake.Calls("terminal.kill") != 1 || fake.Calls("terminal.rm") != 0 {
+				t.Fatalf("lost stop reply: %v, stops %d removals %d", err, fake.Calls("terminal.kill"), fake.Calls("terminal.rm"))
+			}
+		})
 	}
 }
 
@@ -593,7 +602,7 @@ func TestKillRefusesUnmanagedTerminal(t *testing.T) {
 }
 
 func TestActionsRefuseTerminalThatLostManagement(t *testing.T) {
-	for _, action := range []string{"attach", "rename", "kill", "read"} {
+	for _, action := range []string{"attach", "rename", "kill", "read", "stop", "remove"} {
 		t.Run(action, func(t *testing.T) {
 			fake := StartFakeCore(t)
 			terminal := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
@@ -616,6 +625,10 @@ func TestActionsRefuseTerminalThatLostManagement(t *testing.T) {
 				err = client.Kill(t.Context(), selected.Address)
 			case "read":
 				_, err = client.Read(t.Context(), selected.Address, 0)
+			case "stop":
+				_, _, err = client.Stop(t.Context(), selected.Address)
+			case "remove":
+				err = client.Remove(t.Context(), selected.Address)
 			}
 			if err == nil || !strings.Contains(err.Error(), "not a kwt-managed terminal") {
 				t.Fatalf("%s error = %v, want unmanaged refusal", action, err)
@@ -782,5 +795,126 @@ func TestStrippedEnvironmentRemovesCredentials(t *testing.T) {
 		if name == "CUSTOM_TOKEN" || name == "KWT_GITHUB_TOKEN" {
 			t.Fatalf("protected variable inherited: %s", name)
 		}
+	}
+}
+
+func TestStopRemoveLifecycle(t *testing.T) {
+	fake := StartFakeCore(t)
+	terminal := fake.Add(Terminal{Address: "t7", Labels: map[string]string{labelManaged: "true"}})
+	client, _ := standaloneClient(t, fake)
+	if err := client.Remove(t.Context(), terminal.Address); err == nil || !strings.Contains(err.Error(), "kwt herdr stop t7") {
+		t.Fatalf("remove live: %v", err)
+	}
+	stopped, already, err := client.Stop(t.Context(), terminal.Address)
+	if err != nil || already || stopped.State != "finished" || stopped.Reason != "killed" {
+		t.Fatalf("stop: %+v, %v, %v", stopped, already, err)
+	}
+	_, already, err = client.Stop(t.Context(), terminal.Address)
+	if err != nil || !already || fake.Calls("terminal.kill") != 1 || fake.Calls("terminal.rm") != 0 {
+		t.Fatalf("repeat stop: %v, %v", already, err)
+	}
+	if err := client.Remove(t.Context(), terminal.Address); err != nil || fake.Calls("terminal.rm") != 1 || len(fake.Terminals()) != 0 {
+		t.Fatalf("remove finished: %v", err)
+	}
+}
+
+func TestStopRemoveGuards(t *testing.T) {
+	for _, tc := range []struct {
+		name, address, context string
+	}{
+		{"alias", "dev", ""}, {"remote", "machine/t7", ""},
+		{"workspace", "t7", ContextWorkspace}, {"protected", "t7", ContextProtectedWorkspace},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			labels := map[string]string{labelContext: tc.context, labelManaged: "true"}
+			fake.Add(Terminal{Address: "t7", Labels: labels, State: "live"})
+			client, _ := standaloneClient(t, fake)
+			if _, _, err := client.Stop(t.Context(), tc.address); err == nil {
+				t.Error("stop accepted target")
+			}
+			fake.Finish("t7")
+			if err := client.Remove(t.Context(), tc.address); err == nil {
+				t.Error("remove accepted target")
+			}
+			if fake.Calls("terminal.kill") != 0 || fake.Calls("terminal.rm") != 0 {
+				t.Fatal("guard allowed mutation")
+			}
+			if (tc.name == "alias" || tc.name == "remote") && fake.Calls("hello") != 0 {
+				t.Fatal("invalid address connected")
+			}
+		})
+	}
+}
+
+func TestStopRemoveErrors(t *testing.T) {
+	for _, kind := range []string{"live", "not_found"} {
+		t.Run(kind, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			fake.Add(Terminal{Address: "t7", State: "finished", Labels: map[string]string{labelManaged: "true"}})
+			fake.Fail("terminal.rm", &RPCError{Kind: kind})
+			client, _ := standaloneClient(t, fake)
+			err := client.Remove(t.Context(), "t7")
+			if !IsKind(err, kind) || fake.Calls("terminal.rm") != 1 || fake.Calls("terminal.kill") != 0 {
+				t.Fatalf("remove: %v", err)
+			}
+			if kind == "not_found" && !strings.Contains(err.Error(), "kwt herdr list --all") {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestStopInvalidKillReplies(t *testing.T) {
+	for _, reply := range []string{"null", "wrong", "malformed"} {
+		t.Run(reply, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			fake.mu.Lock()
+			fake.killReply = reply
+			fake.mu.Unlock()
+			fake.Add(Terminal{Address: "t7", Labels: map[string]string{labelManaged: "true"}})
+			client, _ := standaloneClient(t, fake)
+			_, _, err := client.Stop(t.Context(), "t7")
+			if err == nil || !strings.Contains(err.Error(), "inspect before retrying") || fake.Calls("terminal.kill") != 1 || fake.Calls("terminal.rm") != 0 {
+				t.Fatalf("stop: %v", err)
+			}
+		})
+	}
+}
+
+func TestStopRemoveCanceled(t *testing.T) {
+	fake := StartFakeCore(t)
+	client, _ := standaloneClient(t, fake)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := client.Stop(ctx, "t7"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("stop: %v", err)
+	}
+	if err := client.Remove(ctx, "t7"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("remove: %v", err)
+	}
+	if fake.Calls("terminal.kill") != 0 || fake.Calls("terminal.rm") != 0 {
+		t.Fatal("canceled mutation")
+	}
+}
+
+func TestGetManagedExact(t *testing.T) {
+	fake := StartFakeCore(t)
+	fake.Add(Terminal{Address: "t7", Labels: map[string]string{labelManaged: "true"}})
+	fake.Add(Terminal{Address: "t8"})
+	client, _ := standaloneClient(t, fake)
+	terminal, err := client.Get(t.Context(), "t7")
+	if err != nil || terminal.Address != "t7" || fake.Calls("terminal.list") != 0 {
+		t.Fatalf("get: %+v %v", terminal, err)
+	}
+	for _, tc := range []struct{ address, want string }{{"bad", "address"}, {"t9", "no Core terminal"}, {"t8", "not a kwt-managed"}} {
+		_, err := client.Get(t.Context(), tc.address)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("get %s: %v", tc.address, err)
+		}
+	}
+	fake.Fail("terminal.get", &RPCError{Kind: "failure", Message: "fixture failure"})
+	if _, err := client.Get(t.Context(), "t7"); err == nil || !strings.Contains(err.Error(), "fixture failure") {
+		t.Errorf("get failure: %v", err)
 	}
 }

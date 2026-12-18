@@ -23,10 +23,13 @@ import (
 type herdrClient interface {
 	Run(context.Context, herdrcore.RunOptions) (*herdrcore.Terminal, error)
 	List(context.Context, bool, bool) ([]herdrcore.Terminal, error)
+	Get(context.Context, string) (*herdrcore.Terminal, error)
 	Watch(context.Context, bool, bool, func([]herdrcore.Terminal) error) error
 	Attach(context.Context, string) error
 	Read(context.Context, string, int) (*herdrcore.Read, error)
 	Kill(context.Context, string) error
+	Stop(context.Context, string) (*herdrcore.Terminal, bool, error)
+	Remove(context.Context, string) error
 	Rename(context.Context, string, string) error
 }
 
@@ -36,7 +39,7 @@ func newHerdrCommand(client herdrClient) *cobra.Command {
 	parent := &cobra.Command{
 		Use: "herdr", Short: "Manage Herdr Core terminals for long-running commands",
 		Long: `Run, list, read, attach to, stop, and rename local Herdr Core terminals.
-Listing can include terminals kwt did not start; read, attach, kill, and rename act only on kwt-managed terminals.
+Listing can include terminals kwt did not start; read, attach, stop, rm, kill, and rename act only on kwt-managed terminals.
 Requires hc (Herdr Core), separate from the older herdr multiplexer.
 Terminals outlive kwt. Finished commands retain Core's history by default.
 Workspace commands use workspace.backend; tmux remains the default.`,
@@ -45,10 +48,12 @@ Workspace commands use workspace.backend; tmux remains the default.`,
   kwt herdr read t7 --lines 80
   kwt herdr attach dev
   kwt herdr attach --pattern t7
+  kwt herdr stop t7
+  kwt herdr rm t7
   kwt herdr kill dev
   kwt herdr rename t7 -- api`,
 	}
-	parent.AddCommand(newHerdrRunCommand(client), newHerdrListCommand(client), newHerdrReadCommand(client), newHerdrAttachCommand(client), newHerdrKillCommand(client), newHerdrRenameCommand(client), newHerdrHelperCommand())
+	parent.AddCommand(newHerdrRunCommand(client), newHerdrListCommand(client), newHerdrReadCommand(client), newHerdrAttachCommand(client), newHerdrKillCommand(client), newHerdrRecordCommand(client, "stop"), newHerdrRecordCommand(client, "rm"), newHerdrRenameCommand(client), newHerdrHelperCommand())
 	return parent
 }
 
@@ -276,18 +281,8 @@ func newHerdrKillCommand(client herdrClient) *cobra.Command {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No kwt-managed Core terminals found")
 				return nil
 			}
-			if !force {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Stop and remove these Core terminals?")
-				for _, terminal := range terminals {
-					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s %s\n", terminal.Address, terminal.Identifier())
-				}
-				_, _ = fmt.Fprint(cmd.OutOrStdout(), "Continue? (y/N): ")
-				var response string
-				_, _ = fmt.Fscan(cmd.InOrStdin(), &response)
-				if !strings.EqualFold(response, "y") && !strings.EqualFold(response, "yes") {
-					_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Operation cancelled")
-					return nil
-				}
+			if !force && !confirmHerdr(cmd, "Stop and remove these Core terminals?", terminals) {
+				return nil
 			}
 			for _, terminal := range terminals {
 				if err := client.Kill(commandContext(cmd), terminal.Address); err != nil {
@@ -300,6 +295,68 @@ func newHerdrKillCommand(client herdrClient) *cobra.Command {
 	}
 	command.Flags().BoolVar(&all, "all", false, "Select all kwt-managed local terminals, including finished records")
 	command.Flags().BoolVar(&patternOnly, "pattern", false, herdrPatternHelp)
+	command.Flags().BoolVar(&force, "force", false, "Skip confirmation")
+	return command
+}
+
+func confirmHerdr(cmd *cobra.Command, question string, terminals []herdrcore.Terminal) bool {
+	_, _ = fmt.Fprintln(cmd.OutOrStdout(), question)
+	for _, terminal := range terminals {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s %s\n", terminal.Address, terminal.Identifier())
+	}
+	_, _ = fmt.Fprint(cmd.OutOrStdout(), "Continue? (y/N): ")
+	var response string
+	_, _ = fmt.Fscan(cmd.InOrStdin(), &response)
+	if !strings.EqualFold(response, "y") && !strings.EqualFold(response, "yes") {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Operation cancelled")
+		return false
+	}
+	return true
+}
+
+func newHerdrRecordCommand(client herdrClient, action string) *cobra.Command {
+	var force bool
+	short := "Stop a terminal and keep its record"
+	if action == "rm" {
+		short = "Remove a finished terminal record"
+	}
+	command := &cobra.Command{
+		Use: action + " <address>", Short: short, Args: cobra.ExactArgs(1),
+		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+			address := args[0]
+			terminal, err := client.Get(commandContext(cmd), address)
+			if err != nil {
+				return err
+			}
+			question := "Stop this Core terminal?"
+			if action == "rm" {
+				question = "Remove this Core terminal record?"
+			}
+			if !force && !confirmHerdr(cmd, question, []herdrcore.Terminal{*terminal}) {
+				return nil
+			}
+			if action == "rm" {
+				if err := client.Remove(commandContext(cmd), address); err != nil {
+					return err
+				}
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Removed Core terminal record: %s\n", address)
+				return err
+			}
+			stopped, already, err := client.Stop(commandContext(cmd), address)
+			if err != nil {
+				return err
+			}
+			if already {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Core terminal %s already finished; nothing to stop\n", address)
+				return err
+			}
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Stopped Core terminal %s (%s: %s)\n", address, stopped.State, stopped.Reason); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), "Records started with --auto-cleanup are removed when the program exits")
+			return err
+		}),
+	}
 	command.Flags().BoolVar(&force, "force", false, "Skip confirmation")
 	return command
 }
