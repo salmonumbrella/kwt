@@ -9,6 +9,7 @@ build.
 - Git 2.20 or newer.
 - Git 2.31 or newer for `kwt doctor`, `kwt prune --expired`, and
   `kwt prune --merged`.
+- Git 2.45 or newer for `kwt checkpoint apply`.
 - Git 2.42.0 or newer on macOS and Linux, or Git for Windows
   2.53.0.windows.3 or newer, for `kwt pr import`.
 - Herdr Core (`hc`) for the optional

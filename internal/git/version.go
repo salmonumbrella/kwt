@@ -1,11 +1,24 @@
 package git
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 )
+
+// RequireVersionContext checks Git's version using the filtered capture environment.
+func RequireVersionContext(ctx context.Context, major, minor int) error {
+	output, err := NewCapture(ctx, "").RunCommand("version")
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return fmt.Errorf("determine Git version: %w", err)
+	}
+	return requireVersionOutput(output, major, minor)
+}
 
 var gitVersionPattern = regexp.MustCompile(`^git version ([0-9]+)\.([0-9]+)(?:\.([0-9]+))?`)
 

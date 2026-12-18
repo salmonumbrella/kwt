@@ -803,3 +803,60 @@ func TestCheckpointForkAfterSourceAttributesChange(t *testing.T) {
 	require.Equal(t, "saved\n", string(data))
 	require.Empty(t, runTUITestGitOutput(t, dst, "diff", "--cached", "--name-only"))
 }
+
+func TestCheckpointApplyCLI(t *testing.T) {
+	if err := git.RequireVersionContext(t.Context(), 2, 45); err != nil {
+		t.Skip(err)
+	}
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, _ := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	file := filepath.Join(root, "README.md")
+	require.NoError(t, os.WriteFile(file, []byte("first\n2\n3\n4\n5\n6\n7\nlast\n"), 0644))
+	runTUITestGit(t, root, "add", "README.md")
+	runTUITestGit(t, root, "commit", "-m", "base")
+	require.NoError(t, os.WriteFile(file, []byte("FIRST\n2\n3\n4\n5\n6\n7\nlast\n"), 0644))
+	out, diag, err := runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "save", "--label", "edit")
+	require.NoError(t, err, "%s %s", out, diag)
+	var saved struct{ ID string }
+	require.NoError(t, json.Unmarshal(out, &saved))
+	for _, flags := range [][]string{
+		{"--onto", "HEAD"},
+		{"--onto", "HEAD", "--check", "--new-branch", "bad"},
+		{"--onto", "HEAD", "--new-branch", "bad"},
+		{"--onto", "HEAD", "--check", "--expect-target", "bad"},
+		{"--onto", "", "--check"},
+	} {
+		args := append([]string{"checkpoint", "apply", saved.ID}, flags...)
+		_, _, err = runInventoryCommand(t, binary, home, root, args...)
+		require.Error(t, err)
+	}
+	require.NoError(t, os.WriteFile(file, []byte("first\n2\n3\n4\n5\n6\n7\nLAST\n"), 0644))
+	runTUITestGit(t, root, "commit", "-am", "target")
+	out, diag, err = runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "apply", saved.ID, "--onto", "HEAD", "--check")
+	require.NoError(t, err, "%s %s", out, diag)
+	var preview struct{ Status, Target, Digest string }
+	require.NoError(t, json.Unmarshal(out, &preview))
+	require.Equal(t, "clean", preview.Status)
+	runTUITestGit(t, root, "commit", "--allow-empty", "-m", "move target")
+	_, _, err = runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", "try-edit", "--expect-target", preview.Target, "--expect-digest", preview.Digest)
+	require.ErrorContains(t, err, "exit status")
+	require.Empty(t, runTUITestGitOutput(t, root, "branch", "--list", "try-edit"))
+	runTUITestGit(t, root, "reset", "--hard", preview.Target)
+	for _, expectations := range [][]string{{"wrong", preview.Digest}, {preview.Target, "wrong"}} {
+		_, _, err = runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", "try-edit", "--expect-target", expectations[0], "--expect-digest", expectations[1])
+		require.Error(t, err)
+		require.Empty(t, runTUITestGitOutput(t, root, "branch", "--list", "try-edit"))
+	}
+	out, diag, err = runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", "try-edit", "--expect-target", preview.Target, "--expect-digest", preview.Digest)
+	require.NoError(t, err, "%s %s", out, diag)
+	var created struct{ Status, Path, Origin string }
+	require.NoError(t, json.Unmarshal(out, &created))
+	require.Equal(t, "created", created.Status)
+	require.Equal(t, "unreviewed", created.Origin)
+	data, err := os.ReadFile(filepath.Join(created.Path, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "FIRST\n2\n3\n4\n5\n6\n7\nLAST\n", string(data))
+	require.Empty(t, runTUITestGitOutput(t, created.Path, "diff", "--cached", "--name-only"))
+}

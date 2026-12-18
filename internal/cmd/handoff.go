@@ -101,13 +101,11 @@ func handoffRoot(ctx context.Context) (string, error) {
 }
 
 func materializeHandoff(ctx context.Context, root, branch string, b *worktree.Handoff, cfg *models.Config) (string, error) {
-	g := git.NewOffline(ctx, root, credentials.ProtectedNames(cfg))
-	checked, err := g.RunCommand("check-ref-format", "--branch", branch)
-	if err != nil || strings.TrimSuffix(checked, "\n") != branch {
-		return "", errors.New("invalid handoff branch name")
+	if err := checkHandoffBranch(ctx, root, branch, cfg); err != nil {
+		return "", err
 	}
 	var path string
-	err = runGuardedWorktreeOperation(ctx, root, func(mainPath string, _ []models.Project) error {
+	err := runGuardedWorktreeOperation(ctx, root, func(mainPath string, _ []models.Project) error {
 		manager := worktree.New(git.NewOffline(ctx, mainPath, credentials.ProtectedNames(cfg)), cfg)
 		created, err := manager.Create(ctx, worktree.CreateOptions{Branch: branch, HandoffBase: b.Base})
 		if err != nil {
@@ -120,6 +118,14 @@ func materializeHandoff(ctx context.Context, root, branch string, b *worktree.Ha
 		return nil
 	})
 	return path, err
+}
+
+func checkHandoffBranch(ctx context.Context, root, branch string, cfg *models.Config) error {
+	checked, err := git.NewOffline(ctx, root, credentials.ProtectedNames(cfg)).RunCommand("check-ref-format", "--branch", branch)
+	if err != nil || strings.TrimSuffix(checked, "\n") != branch {
+		return errors.New("invalid handoff branch name")
+	}
+	return nil
 }
 
 func installHandoff(ctx context.Context, root string, created shared.CreateResult, b *worktree.Handoff) error {

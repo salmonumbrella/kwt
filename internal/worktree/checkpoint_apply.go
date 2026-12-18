@@ -1,0 +1,307 @@
+package worktree
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"go.kenn.io/kwt/internal/git"
+)
+
+// ApplyPreview describes a merge against a pinned local target.
+type ApplyPreview struct {
+	ID        string   `json:"id"`
+	Status    string   `json:"status"`
+	Reason    string   `json:"reason,omitempty"`
+	Message   string   `json:"message,omitempty"`
+	Digest    string   `json:"digest"`
+	Base      string   `json:"base"`
+	Target    string   `json:"target,omitempty"`
+	Tree      string   `json:"tree,omitempty"`
+	Result    string   `json:"result,omitempty"`
+	Conflicts []string `json:"conflicts,omitempty"`
+	handoff   *Handoff
+	delta     *CheckpointDelta
+}
+
+func (p *ApplyPreview) unable(ctx context.Context, reason string, err error) (*ApplyPreview, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	p.Status, p.Reason, p.Message = "unable", reason, err.Error()
+	return p, nil
+}
+
+// Fork returns the verified delta for a clean, nonempty preview.
+func (p *ApplyPreview) Fork() (*Handoff, *CheckpointDelta, error) {
+	if p.Status != "clean" {
+		return nil, nil, fmt.Errorf("checkpoint merge is %s: %s %v", p.Status, p.Message, p.Conflicts)
+	}
+	if p.handoff == nil {
+		return nil, nil, errors.New("the target already contains these edits")
+	}
+	return p.handoff, p.delta, nil
+}
+
+func exitCode(err error) int {
+	var e *exec.ExitError
+	if errors.As(err, &e) {
+		return e.ExitCode()
+	}
+	return -1
+}
+
+// PreviewApply computes a merge without writing objects to the source repository.
+func PreviewApply(ctx context.Context, root string, cp *Checkpoint, onto string) (*ApplyPreview, error) {
+	p := &ApplyPreview{ID: cp.ID, Digest: cp.Digest(), Base: cp.Base}
+	if err := git.RequireVersionContext(ctx, 2, 45); err != nil {
+		return p.unable(ctx, "unsupported_git", err)
+	}
+	if err := cp.Handoff.Check(ctx, root); err != nil {
+		return p.unable(ctx, "checkpoint_unusable", err)
+	}
+	g := git.NewCapture(ctx, root)
+	target, err := g.RunCommand("rev-parse", "--verify", "--end-of-options", onto)
+	if err != nil {
+		return p.unable(ctx, "target_unavailable", err)
+	}
+	target = strings.TrimSpace(target)
+	config, err := mergeConfig(g)
+	if err != nil {
+		var unsupported *unsupportedConfig
+		if errors.As(err, &unsupported) {
+			return p.unable(ctx, "unsupported_merge_config", err)
+		}
+		return p.unable(ctx, "merge_failed", err)
+	}
+	format, err := g.RunCommand("rev-parse", "--show-object-format")
+	if err != nil {
+		return p.unable(ctx, "merge_failed", err)
+	}
+	objects, err := g.RunCommand("rev-parse", "--git-path", "objects")
+	if err != nil {
+		return p.unable(ctx, "merge_failed", err)
+	}
+	objects = strings.TrimSuffix(objects, "\n")
+	if !filepath.IsAbs(objects) {
+		objects = filepath.Join(root, objects)
+	}
+	dir, err := os.MkdirTemp("", "kwt-apply-")
+	if err != nil {
+		return p.unable(ctx, "merge_failed", err)
+	}
+	defer os.RemoveAll(dir)
+	env := map[string]string{"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_SYSTEM": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1"}
+	for _, k := range []string{"HOME", "XDG_CONFIG_HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA"} {
+		env[k] = dir
+	}
+	private := filepath.Join(dir, "repo.git")
+	if _, err = g.RunBytesWithEnvironment(env, "init", "--bare", "--template=", "--object-format="+strings.TrimSpace(format), private); err != nil {
+		return p.unable(ctx, "merge_failed", err)
+	}
+	env["GIT_DIR"] = private
+	env["GIT_OBJECT_DIRECTORY"] = filepath.Join(private, "objects")
+	env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = quoteAlternate(objects)
+	env["GIT_INDEX_FILE"] = filepath.Join(dir, "index")
+	output, err := g.RunBytesWithEnvironment(env, "rev-parse", "--verify", target+"^{commit}")
+	if err != nil {
+		return p.unable(ctx, "target_unavailable", err)
+	}
+	p.Target = strings.TrimSpace(string(output))
+	if _, err = g.RunBytesWithEnvironment(env, "read-tree", cp.Base); err != nil {
+		return p.unable(ctx, "merge_failed", err)
+	}
+	if err = cp.apply(g, env, "--cached"); err != nil {
+		return p.unable(ctx, "merge_failed", err)
+	}
+	output, err = g.RunBytesWithEnvironment(env, "write-tree")
+	if err != nil {
+		return p.unable(ctx, "merge_failed", err)
+	}
+	p.Tree = strings.TrimSpace(string(output))
+	if err = checkMergeAttributes(ctx, g, env, cp.Base, p.Target, p.Tree); err != nil {
+		var unsupported *unsupportedAttributes
+		if errors.As(err, &unsupported) {
+			return p.unable(ctx, "unsupported_merge_attributes", err)
+		}
+		return p.unable(ctx, "merge_failed", err)
+	}
+	args := append([]string{}, config.flags...)
+	args = append(args, "--attr-source="+p.Target, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", "--merge-base="+cp.Base)
+	args = append(args, config.options...)
+	args = append(args, p.Target, p.Tree)
+	var result patchBuffer
+	err = g.RunWithStreams(nil, &result, env, args...)
+	if errors.Is(err, errHandoffLimit) {
+		return p.unable(ctx, "merge_failed", err)
+	}
+	code := 0
+	if err != nil {
+		code = exitCode(err)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if code != 0 && code != 1 {
+		return p.unable(ctx, "merge_failed", fmt.Errorf("merge-tree exited with class %d: %w", code, err))
+	}
+	records := bytes.Split(result.buf.Bytes(), []byte{0})
+	if len(records) < 2 || len(records[len(records)-1]) != 0 || len(records[0]) != len(p.Target) {
+		return p.unable(ctx, "merge_failed", errors.New("malformed merge-tree output"))
+	}
+	if _, err = hex.DecodeString(string(records[0])); err != nil {
+		return p.unable(ctx, "merge_failed", errors.New("invalid merge tree ID"))
+	}
+	p.Result = string(records[0])
+	if code == 0 && len(records) != 2 {
+		return p.unable(ctx, "merge_failed", errors.New("malformed clean merge output"))
+	}
+	if code == 1 {
+		p.Status = "conflicted"
+		seen := map[string]bool{}
+		for _, name := range records[1 : len(records)-1] {
+			if len(name) == 0 || !utf8.Valid(name) {
+				return p.unable(ctx, "merge_failed", errors.New("invalid conflict path"))
+			}
+			seen[string(name)] = true
+		}
+		for name := range seen {
+			p.Conflicts = append(p.Conflicts, name)
+		}
+		sort.Strings(p.Conflicts)
+		return p, nil
+	}
+	patch, err := handoffDiff(ctx, g, p.Target, p.Result, env)
+	if err != nil {
+		return p.unable(ctx, "merge_failed", err)
+	}
+	if len(patch) != 0 {
+		b := &Handoff{Version: 1, Project: cp.Project, Label: cp.Label, Base: p.Target, Size: len(patch), patch: patch}
+		delta, e := b.CheckFork(ctx, root)
+		if e != nil {
+			return p.unable(ctx, "merge_failed", e)
+		}
+		p.handoff, p.delta = b, delta
+	}
+	p.Status = "clean"
+	return p, nil
+}
+
+type mergeSettings struct{ flags, options []string }
+type unsupportedConfig struct{ key string }
+
+func (e *unsupportedConfig) Error() string { return "unsupported merge configuration: " + e.key }
+
+func mergeConfig(g *git.Git) (mergeSettings, error) {
+	var s mergeSettings
+	raw, err := g.RunBytesWithEnvironment(nil, "config", "-z", "--get-regexp", `^(merge\..+\..+|merge\.(renormalize|default|renames|directoryrenames|renamelimit|conflictstyle)|diff\.(renames|renamelimit|algorithm))$`)
+	if err != nil {
+		if exitCode(err) == 1 {
+			return s, nil
+		}
+		return s, err
+	}
+	for _, record := range bytes.Split(raw, []byte{0}) {
+		if len(record) == 0 {
+			continue
+		}
+		key, value, has := strings.Cut(string(record), "\n")
+		lower := strings.ToLower(key)
+		if lower == "merge.renormalize" || (strings.HasPrefix(lower, "merge.") && strings.Count(key, ".") >= 2) {
+			return s, &unsupportedConfig{key}
+		}
+		if lower == "diff.algorithm" {
+			s.options = append(s.options, "-Xdiff-algorithm="+value)
+			continue
+		}
+		arg := key
+		if has {
+			arg += "=" + value
+		}
+		s.flags = append(s.flags, "-c", arg)
+	}
+	return s, nil
+}
+
+type unsupportedAttributes struct{ path string }
+
+func (e *unsupportedAttributes) Error() string {
+	return fmt.Sprintf("unsupported merge attributes for %q", e.path)
+}
+
+func checkMergeAttributes(ctx context.Context, g *git.Git, env map[string]string, base, target, tree string) error {
+	names := map[string]bool{}
+	for _, other := range []string{target, tree} {
+		raw, err := handoffOutput(ctx, g, nil, env, "diff-tree", "-r", "-z", "--name-only", "--no-renames", base, other)
+		if err != nil {
+			return err
+		}
+		if len(raw) > 0 && raw[len(raw)-1] != 0 {
+			return errors.New("malformed diff-tree output")
+		}
+		for _, name := range bytes.Split(raw, []byte{0}) {
+			if len(name) > 0 {
+				names[string(name)] = true
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	paths := make([]string, 0, len(names))
+	for name := range names {
+		paths = append(paths, name)
+	}
+	sort.Strings(paths)
+	input := []byte(strings.Join(paths, "\x00") + "\x00")
+	args := []string{"--attr-source=" + target, "check-attr", "-z", "--stdin", "merge"}
+	private, err := handoffOutput(ctx, g, bytes.NewReader(input), env, args...)
+	if err != nil {
+		return err
+	}
+	actual, err := handoffOutput(ctx, g, bytes.NewReader(input), nil, args...)
+	if err != nil {
+		return err
+	}
+	parse := func(raw []byte) (map[string]string, error) {
+		parts := bytes.Split(raw, []byte{0})
+		if len(parts) != len(paths)*3+1 || len(parts[len(parts)-1]) != 0 {
+			return nil, errors.New("malformed check-attr output")
+		}
+		values := map[string]string{}
+		for i := 0; i < len(parts)-1; i += 3 {
+			name := string(parts[i])
+			if !names[name] || string(parts[i+1]) != "merge" {
+				return nil, errors.New("malformed check-attr record")
+			}
+			if _, ok := values[name]; ok {
+				return nil, errors.New("duplicate check-attr record")
+			}
+			values[name] = string(parts[i+2])
+		}
+		return values, nil
+	}
+	a, err := parse(private)
+	if err != nil {
+		return err
+	}
+	b, err := parse(actual)
+	if err != nil {
+		return err
+	}
+	for _, name := range paths {
+		v := a[name]
+		if v != b[name] || (v != "unspecified" && v != "set" && v != "unset" && v != "text" && v != "binary" && v != "union") {
+			return &unsupportedAttributes{name}
+		}
+	}
+	return nil
+}
