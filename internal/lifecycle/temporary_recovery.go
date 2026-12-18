@@ -102,10 +102,29 @@ func temporaryOwnership(ctx context.Context, l appworktree.TemporaryLease) error
 	return nil
 }
 
-func temporaryChecks(ctx context.Context, l appworktree.TemporaryLease, inspect func(shared.RemovalRequest) (shared.RemovalCheck, error), cfg *models.Config, checkProcesses func(context.Context, string) error) (func() error, error) {
+func temporaryDirectoryUnchanged(l appworktree.TemporaryLease) error {
 	id, err := appworktree.TemporaryDirectoryID(l.Path)
 	if err != nil || id == "" || id != l.DirectoryID {
-		return nil, errors.New("checkout directory identity changed or is unavailable")
+		return errors.New("checkout directory identity changed or is unavailable")
+	}
+	return nil
+}
+
+// temporaryGuards checks the recorded run's processes and prepares Core cleanup.
+func temporaryGuards(ctx context.Context, l appworktree.TemporaryLease, cfg *models.Config, checkProcesses func(context.Context, string) error) (func() error, error) {
+	if err := temporaryOwnership(ctx, l); err != nil {
+		return nil, err
+	}
+	if err := checkProcesses(ctx, l.Path); err != nil {
+		return nil, err
+	}
+	return PrepareCoreWorkspaceRemoval(ctx, cfg, l.Path, l.RunID)
+}
+
+// temporaryChecks previews removal; the removal claim relies on Scope.Remove's own inspection.
+func temporaryChecks(ctx context.Context, l appworktree.TemporaryLease, inspect func(shared.RemovalRequest) (shared.RemovalCheck, error), cfg *models.Config, checkProcesses func(context.Context, string) error) (func() error, error) {
+	if err := temporaryDirectoryUnchanged(l); err != nil {
+		return nil, err
 	}
 	check, err := inspect(temporaryRequest(l))
 	if err != nil {
@@ -114,13 +133,27 @@ func temporaryChecks(ctx context.Context, l appworktree.TemporaryLease, inspect 
 	if check.Dirty {
 		return nil, &shared.ConditionError{Reason: shared.ReasonDirty, Path: l.Path}
 	}
-	if err := temporaryOwnership(ctx, l); err != nil {
-		return nil, err
+	return temporaryGuards(ctx, l, cfg, checkProcesses)
+}
+
+// removeTemporaryCheckout removes the checkout, rechecking directory identity and
+// processes under the removal claim.
+func removeTemporaryCheckout(ctx context.Context, s *shared.Scope, l appworktree.TemporaryLease, cfg *models.Config) (func() error, error) {
+	var cleanup func() error
+	req := temporaryRequest(l)
+	req.Claim = func(_ context.Context, _ func() error, removeWorktree func() (shared.RemovalResult, error)) (bool, error) {
+		if err := temporaryDirectoryUnchanged(l); err != nil {
+			return false, err
+		}
+		var err error
+		if cleanup, err = temporaryGuards(ctx, l, cfg, rejectProcessesUsingWorktree); err != nil {
+			return false, err
+		}
+		_, err = removeWorktree()
+		return err == nil, err
 	}
-	if err := checkProcesses(ctx, l.Path); err != nil {
-		return nil, err
-	}
-	return PrepareCoreWorkspaceRemoval(ctx, cfg, l.Path, l.RunID)
+	_, err := s.Remove(ctx, req)
+	return cleanup, err
 }
 
 type temporaryError struct{ reason, message string }
@@ -134,14 +167,16 @@ type TemporaryReviewer struct {
 }
 
 func (r *TemporaryReviewer) checkProcesses(ctx context.Context, path string) error {
-	if r.snapshot == nil {
-		snapshot, err := systemWorktreeProcessSnapshot(ctx)
-		if err != nil {
-			return err
-		}
-		r.snapshot = &snapshot
+	if r.snapshot != nil && r.snapshot.reject(path) == nil {
+		return nil
 	}
-	return r.snapshot.reject(path)
+	// A rejection from a cached snapshot may be stale, so confirm it with a fresh scan.
+	snapshot, err := systemWorktreeProcessSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	r.snapshot = &snapshot
+	return snapshot.reject(path)
 }
 
 // ReviewTemporaryRun classifies a lease and, only when requested, removes its verified artifacts.
@@ -243,19 +278,8 @@ func (r *TemporaryReviewer) ReviewTemporaryRun(ctx context.Context, cfg *models.
 					return err
 				}
 			}
-		} else {
-			req := temporaryRequest(l)
-			req.Claim = func(_ context.Context, _ func() error, removeWorktree func() (shared.RemovalResult, error)) (bool, error) {
-				cleanup, err = temporaryChecks(ctx, l, func(req shared.RemovalRequest) (shared.RemovalCheck, error) { return s.InspectRemoval(ctx, req) }, cfg, rejectProcessesUsingWorktree)
-				if err != nil {
-					return false, err
-				}
-				_, err = removeWorktree()
-				return err == nil, err
-			}
-			if _, err = s.Remove(ctx, req); err != nil {
-				return err
-			}
+		} else if cleanup, err = removeTemporaryCheckout(ctx, s, l, cfg); err != nil {
+			return err
 		}
 		if err := cleanup(); err != nil {
 			return &temporaryError{"cleanup_incomplete", err.Error()}
