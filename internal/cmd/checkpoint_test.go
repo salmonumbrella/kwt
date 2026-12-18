@@ -603,7 +603,7 @@ func TestCheckpointForkPreservesExistingDestinationAndCanceledFork(t *testing.T)
 	canceledDst := filepath.Join(t.TempDir(), "canceled")
 	_, err = forkCheckpoint(ctx, manager, source, "canceled-fork", canceledDst, item.Handoff, true, expected)
 	require.Error(t, err)
-	require.NoDirExists(t, canceledDst)
+	require.NoDirExists(t, canceledDst, "%v", err)
 	require.False(t, tuiTestBranchExists(t, source, "canceled-fork"))
 	if runtime.GOOS == "windows" {
 		return // The setup synchronization below uses a POSIX shell.
@@ -631,7 +631,7 @@ func TestCheckpointForkPreservesExistingDestinationAndCanceledFork(t *testing.T)
 	err = <-done
 	require.True(t, started, "setup did not start: %v", err)
 	require.Error(t, err)
-	require.NoDirExists(t, canceledDst)
+	require.NoDirExists(t, canceledDst, "%v", err)
 	require.False(t, tuiTestBranchExists(t, source, "canceled-after-create"))
 }
 
@@ -865,6 +865,69 @@ func TestCheckpointApplyCLI(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "FIRST\n2\n3\n4\n5\n6\n7\nLAST\n", string(data))
 	require.Empty(t, runTUITestGitOutput(t, created.Path, "diff", "--cached", "--name-only"))
+}
+
+func TestCheckpointApplyCreatesUnstagedTrackedAndAddedEdits(t *testing.T) {
+	if err := git.RequireVersionContext(t.Context(), 2, 45); err != nil {
+		t.Skip(err)
+	}
+	resetFleetCommandDeps(t)
+	source, _ := handoffFixture(t)
+	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {}
+	file := filepath.Join(source, "README.md")
+	added := "ignored[one].txt"
+	require.NoError(t, os.WriteFile(file, []byte("one\n2\n3\n4\n5\n6\n7\neight\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(source, ".gitignore"), []byte("ignored*\n"), 0644))
+	runTUITestGit(t, source, "add", "README.md", ".gitignore")
+	runTUITestGit(t, source, "commit", "-m", "base")
+	require.NoError(t, os.WriteFile(file, []byte("ONE\n2\n3\n4\n5\n6\n7\neight\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(source, added), []byte("new tracked content\n"), 0644))
+	runTUITestGit(t, source, "--literal-pathspecs", "add", "-f", "--", added)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "omitted.txt"), []byte("not saved\n"), 0644))
+	dir, err := checkpointDir()
+	require.NoError(t, err)
+	saved, err := worktree.SaveCheckpoint(t.Context(), source, dir, "edit", nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, saved.Untracked)
+	runTUITestGit(t, source, "reset", "--hard", "HEAD")
+	require.NoError(t, os.WriteFile(file, []byte("one\n2\n3\n4\n5\n6\n7\nEIGHT\n"), 0644))
+	runTUITestGit(t, source, "commit", "-am", "target")
+	beforeHead := runTUITestGitOutput(t, source, "rev-parse", "HEAD")
+	beforeStatus := runTUITestGitOutput(t, source, "status", "--porcelain=v1")
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		cmd := newCheckpointCommand()
+		cmd.SetContext(t.Context())
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	raw, err := run("--json", "apply", saved.ID, "--onto", "HEAD", "--check")
+	require.NoError(t, err, raw)
+	var preview struct{ Status, Target, Digest string }
+	require.NoError(t, json.Unmarshal([]byte(raw), &preview))
+	require.Equal(t, "clean", preview.Status)
+	result, err := run("--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", "git-version-fork", "--expect-target", preview.Target, "--expect-digest", preview.Digest)
+	require.NoError(t, err, result)
+	var created struct{ Path, Origin string }
+	require.NoError(t, json.Unmarshal([]byte(result), &created))
+	require.Equal(t, "unreviewed", created.Origin)
+	require.Equal(t, beforeHead, runTUITestGitOutput(t, created.Path, "rev-parse", "HEAD"))
+	require.Equal(t, runTUITestGitOutput(t, source, "rev-parse", "HEAD:README.md"), runTUITestGitOutput(t, created.Path, "rev-parse", ":README.md"))
+	require.Empty(t, runTUITestGitOutput(t, created.Path, "diff", "--cached", "--name-only"))
+	content, err := os.ReadFile(filepath.Join(created.Path, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "ONE\n2\n3\n4\n5\n6\n7\nEIGHT\n", string(content))
+	content, err = os.ReadFile(filepath.Join(created.Path, added))
+	require.NoError(t, err)
+	require.Equal(t, "new tracked content\n", string(content))
+	require.NoFileExists(t, filepath.Join(created.Path, "omitted.txt"))
+	require.Contains(t, runTUITestGitOutput(t, created.Path, "--literal-pathspecs", "diff", "--name-only", "--", added), added)
+	require.Equal(t, beforeHead, runTUITestGitOutput(t, source, "rev-parse", "HEAD"))
+	require.Equal(t, beforeStatus, runTUITestGitOutput(t, source, "status", "--porcelain=v1"))
 }
 
 func TestCheckpointApplyCLIVersionGate(t *testing.T) {
