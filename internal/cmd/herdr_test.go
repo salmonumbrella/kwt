@@ -44,7 +44,10 @@ type fakeHerdrClient struct {
 
 func (f *fakeHerdrClient) Interrupt(_ context.Context, address string, timeout float64) (*herdrcore.InterruptResult, error) {
 	f.interruptAddress, f.interruptTimeout = address, timeout
-	return &herdrcore.InterruptResult{Address: address, Key: "esc", Outcome: "still_working"}, f.err
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &herdrcore.InterruptResult{Address: address, Key: "esc", Outcome: "still_working"}, nil
 }
 
 func (f *fakeHerdrClient) Send(_ context.Context, address, expected, message string) (*herdrcore.SendResult, error) {
@@ -694,26 +697,33 @@ func TestHerdrInterrupt(t *testing.T) {
 	assert.Equal(t, float64(5), f.interruptTimeout)
 }
 
-func TestHerdrInterruptTextAndError(t *testing.T) {
+func TestHerdrInterruptText(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
-	for _, failure := range []error{nil, errors.New("Core unavailable")} {
-		f := &fakeHerdrClient{err: failure}
-		cmd := newHerdrCommand(f)
-		var out bytes.Buffer
-		cmd.SetOut(&out)
-		cmd.SetContext(t.Context())
-		cmd.SilenceErrors, cmd.SilenceUsage = true, true
-		cmd.SetArgs([]string{"interrupt", "t7"})
-		err := cmd.Execute()
-		if failure != nil {
-			require.ErrorIs(t, err, failure)
-			assert.Empty(t, out.String())
-		} else {
-			require.NoError(t, err)
-			assert.Equal(t, "Core terminal t7: still_working (esc)\n", out.String())
-		}
-		assert.Equal(t, "t7", f.interruptAddress)
-	}
+	f := &fakeHerdrClient{}
+	cmd := newHerdrCommand(f)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetContext(t.Context())
+	cmd.SetArgs([]string{"interrupt", "t7"})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "Core terminal t7: still_working (esc)\n", out.String())
+	assert.Equal(t, "t7", f.interruptAddress)
+	assert.Equal(t, float64(10), f.interruptTimeout)
+}
+
+func TestHerdrInterruptError(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	failure := errors.New("Core unavailable")
+	f := &fakeHerdrClient{err: failure}
+	cmd := newHerdrCommand(f)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetContext(t.Context())
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{"interrupt", "t7"})
+	require.ErrorIs(t, cmd.Execute(), failure)
+	assert.Empty(t, out.String())
+	assert.Equal(t, "t7", f.interruptAddress)
 }
 
 func TestHerdrInterruptOutputFailure(t *testing.T) {

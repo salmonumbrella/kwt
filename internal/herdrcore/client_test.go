@@ -1054,8 +1054,8 @@ func TestInterruptOutcomesAndDisconnect(t *testing.T) {
 			client, _ := standaloneClient(t, fake)
 			result, err := client.Interrupt(t.Context(), "t7", 5)
 			if outcome == "disconnected" {
-				if err == nil || !strings.Contains(err.Error(), "unknown") {
-					t.Fatalf("disconnect: %v", err)
+				if result != nil || err == nil || !strings.Contains(err.Error(), "interrupt outcome unknown; inspect the terminal before retrying") {
+					t.Fatalf("disconnect: %+v, %v", result, err)
 				}
 			} else if err != nil || result.Address != "t7" || result.Key != "esc" || result.Outcome != outcome {
 				t.Fatalf("result %+v, %v", result, err)
@@ -1126,6 +1126,11 @@ func TestInterruptRejectsUnsafeTargets(t *testing.T) {
 			client, _ := standaloneClient(t, fake)
 			if _, err := client.Interrupt(t.Context(), tc.address, 5); err == nil {
 				t.Fatal("expected refusal")
+			} else if tc.name == "pending" && !strings.Contains(err.Error(), "launch pending") {
+				t.Fatalf("expected launch pending error, got %v", err)
+			}
+			if (tc.name == "name" || tc.name == "remote") && fake.Calls("hello") != 0 {
+				t.Fatal("invalid address connected")
 			}
 			if fake.Calls("terminal.interrupt") != 0 || fake.Calls("terminal.kill") != 0 || fake.Calls("terminal.rm") != 0 {
 				t.Fatal("unsafe mutation")
@@ -1138,8 +1143,12 @@ func TestInterruptErrors(t *testing.T) {
 	fake := StartFakeCore(t)
 	fake.Add(Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true"}})
 	client, _ := standaloneClient(t, fake)
-	for _, timeout := range []float64{-1, math.Inf(1), math.NaN()} {
-		if _, err := client.Interrupt(t.Context(), "t7", timeout); err == nil {
+	invalidClient := &Client{connect: func(context.Context, []string) (*session, error) {
+		t.Fatal("invalid timeout connected")
+		return nil, nil
+	}}
+	for _, timeout := range []float64{-1, math.Inf(1), math.NaN(), 1e300, 9223372032} {
+		if _, err := invalidClient.Interrupt(t.Context(), "t7", timeout); err == nil {
 			t.Fatalf("accepted timeout %v", timeout)
 		}
 	}
@@ -1147,10 +1156,14 @@ func TestInterruptErrors(t *testing.T) {
 		t.Fatal("invalid timeout connected")
 	}
 	fake.Fail("terminal.interrupt", &RPCError{Code: -32601, Message: "method not found"})
-	if _, err := client.Interrupt(t.Context(), "t7", 5); err == nil || !strings.Contains(err.Error(), "does not support terminal.interrupt") {
+	if _, err := client.Interrupt(t.Context(), "t7", 9223372031); err == nil || !strings.Contains(err.Error(), "does not support terminal.interrupt") {
 		t.Fatalf("missing method: %v", err)
 	}
-	if fake.Calls("terminal.interrupt") != 1 || fake.Calls("terminal.kill") != 0 || fake.Calls("terminal.rm") != 0 {
+	fake.Fail("terminal.interrupt", &RPCError{Kind: "not_found", Message: "terminal missing"})
+	if _, err := client.Interrupt(t.Context(), "t7", 5); err == nil || !IsKind(err, "not_found") || strings.Contains(err.Error(), "unknown") {
+		t.Fatalf("RPC failure: %v", err)
+	}
+	if fake.Calls("terminal.interrupt") != 2 || fake.Calls("terminal.kill") != 0 || fake.Calls("terminal.rm") != 0 {
 		t.Fatal("unexpected mutation")
 	}
 }

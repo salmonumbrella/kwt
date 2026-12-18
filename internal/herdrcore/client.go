@@ -507,8 +507,9 @@ func (c *Client) Interrupt(ctx context.Context, address string, timeout float64)
 	if !IsAddress(address) {
 		return nil, fmt.Errorf("a local Core terminal address is required")
 	}
-	if math.IsNaN(timeout) || math.IsInf(timeout, 0) || timeout < 0 {
-		return nil, fmt.Errorf("timeout must be a non-negative number of seconds")
+	const maxTimeoutSeconds = (math.MaxInt64 / int64(time.Second)) - 5
+	if math.IsNaN(timeout) || math.IsInf(timeout, 0) || timeout < 0 || timeout > float64(maxTimeoutSeconds) {
+		return nil, fmt.Errorf("timeout must be between 0 and %d seconds", maxTimeoutSeconds)
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout*float64(time.Second))+5*time.Second)
 	defer cancel()

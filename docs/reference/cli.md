@@ -1843,7 +1843,8 @@ metadata that can overlap it.
 `interrupt` asks Core to press one stop key in a live, kwt-managed standalone
 terminal at an exact local address. Core chooses Escape for a program reporting
 status and Ctrl-C otherwise; the program may exit. `--timeout` sets how many
-seconds Core observes the effect (default 10). It never escalates to a kill.
+seconds Core observes the effect (default 10; maximum 9,223,372,031). It never
+escalates to a kill.
 JSON returns `address`, `key`, and `outcome`: `stopped`, `exited`,
 `still_working`, or `unknown`. A lost response leaves the outcome unknown;
 inspect the terminal before retrying. Pending launches, workspace terminals,
