@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/lifecycle"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 )
@@ -33,7 +34,7 @@ func TestReviewTemporaryRunsIgnoresStagingFiles(t *testing.T) {
 
 func TestPruneTemporaryPublishesAfterRemoval(t *testing.T) {
 	repo := newTUITestRepo(t)
-	for _, mode := range []string{"dry-run", "skipped", "removed"} {
+	for _, mode := range []string{"dry-run", "skipped", "removed", "cleanup-incomplete"} {
 		t.Run(mode, func(t *testing.T) {
 			resetPruneMergedCommand(t)
 			t.Setenv("KWT_HOME", t.TempDir())
@@ -64,18 +65,22 @@ func TestPruneTemporaryPublishesAfterRemoval(t *testing.T) {
 			if mode == "skipped" {
 				require.NoError(t, os.WriteFile(filepath.Join(checkout.Path(), "unsaved"), []byte("keep"), 0600))
 			}
+			if mode == "cleanup-incomplete" {
+				require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(checkout.Path()), "other"), []byte("keep"), 0600))
+			}
 			pruneDryRun = mode == "dry-run"
 			pruneJSON = true
 			publications := 0
 			publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) { publications++ }
 			cmd, _, _ := fleetTestCommand()
 			err = runPruneTemporary(cmd)
-			if mode == "skipped" {
+			if mode == "skipped" || mode == "cleanup-incomplete" {
 				require.Error(t, err)
 			} else {
 				require.NoError(t, err)
 			}
-			if mode == "removed" {
+			if mode == "removed" || mode == "cleanup-incomplete" {
+				require.NoDirExists(t, checkout.Path())
 				require.Equal(t, 1, publications)
 			} else {
 				require.Zero(t, publications)
@@ -141,4 +146,30 @@ func TestPruneTemporaryMultipleRunsRetry(t *testing.T) {
 	entries, err = os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Empty(t, entries)
+}
+
+func TestTemporaryUnavailableLeaseRemediation(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "unreadable.json")
+	d := lifecycle.TemporaryDecision{File: file, Reason: "path_unavailable", Message: "unreadable temporary lease"}
+	o := temporaryOutcome(d)
+	require.Equal(t, file, o.Evidence["lease_file"])
+	require.Contains(t, o.Remediation, file)
+	require.Contains(t, o.Remediation, "delete")
+}
+
+func TestTemporaryDoctorUnreadableLeaseRemediation(t *testing.T) {
+	t.Setenv("KWT_HOME", t.TempDir())
+	dir, err := worktree.TemporaryLeaseDir()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	file := filepath.Join(dir, "unreadable.json")
+	require.NoError(t, os.WriteFile(file, []byte("broken"), 0600))
+	findings, err := temporaryDoctorFindings(t.Context(), &models.Config{})
+	require.NoError(t, err)
+	require.Len(t, findings[""], 1)
+	finding := findings[""][0]
+	require.Equal(t, file, finding.Evidence["lease_file"])
+	require.Contains(t, finding.Remediation, file)
+	require.Contains(t, finding.Remediation, "delete")
+	require.NotContains(t, finding.Message, ": unreadable")
 }

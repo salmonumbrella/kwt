@@ -89,7 +89,7 @@ func runPruneTemporary(cmd *cobra.Command) error {
 	if err := renderPruneReport(cmd, report, pruneJSON); err != nil {
 		return err
 	}
-	if report.Summary.Removed > 0 {
+	if temporaryReportChanged(report) {
 		publishFleetBestEffortForCommand(cmd, cfg)
 	}
 	if code := report.ExitCode(); code != 0 {
@@ -97,6 +97,15 @@ func runPruneTemporary(cmd *cobra.Command) error {
 		return &maintenanceCommandError{code: code, err: fmt.Errorf("%d prune candidate(s) require attention", report.Summary.Skipped)}
 	}
 	return nil
+}
+
+func temporaryReportChanged(report prunepolicy.Report) bool {
+	for _, outcome := range report.Outcomes {
+		if outcome.Reason == prunepolicy.Removed || outcome.Reason == prunepolicy.CleanupIncomplete {
+			return true
+		}
+	}
+	return false
 }
 
 func temporaryDoctorFindings(ctx context.Context, cfg *models.Config) (map[string][]maintenance.Finding, error) {

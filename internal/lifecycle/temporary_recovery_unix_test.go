@@ -84,3 +84,11 @@ func TestTemporaryRecoveryRechecksProcessesUnderClaim(t *testing.T) {
 	require.DirExists(t, lease.Path)
 	require.FileExists(t, file)
 }
+
+func TestTemporaryReviewerRefreshesRejectedSnapshot(t *testing.T) {
+	file, lease, _ := temporaryRecoveryFixture(t)
+	reviewer := TemporaryReviewer{snapshot: &worktreeProcessSnapshot{uninspectablePIDs: []int32{2147483647}}}
+	got := reviewer.ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	require.Equal(t, "removed", got.Reason, got.Message)
+	require.NoDirExists(t, lease.Path)
+}

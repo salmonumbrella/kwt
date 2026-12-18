@@ -36,7 +36,7 @@ func TestTemporaryRunnerGroupOnlyRecordsLeader(t *testing.T) {
 			if leader {
 				require.Equal(t, child.Process.Pid, got)
 			} else {
-				require.Zero(t, got)
+				require.Equal(t, syscall.Getpgrp(), got)
 			}
 		})
 	}
