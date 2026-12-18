@@ -387,6 +387,34 @@ func TestCheckpointVerifyRejectsStagedEdits(t *testing.T) {
 	require.ErrorContains(t, item.Verify(t.Context(), target, expected), "staged changes")
 }
 
+func TestCheckpointVerifyScopedToRestoredPaths(t *testing.T) {
+	repo, dir := checkpointFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "lock.json"), []byte("base\n"), 0600))
+	require.NoError(t, repo.run("add", "lock.json"))
+	require.NoError(t, repo.run("commit", "-m", "lockfile"))
+	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "draft", nil)
+	require.NoError(t, err)
+	expected, err := item.CheckFork(t.Context(), repo.Path)
+	require.NoError(t, err)
+	target := filepath.Join(t.TempDir(), "target")
+	require.NoError(t, repo.run("worktree", "add", "-b", "scoped-target", target))
+	require.NoError(t, item.Apply(t.Context(), target))
+	g := git.NewOffline(t.Context(), target, nil)
+	require.NoError(t, os.WriteFile(filepath.Join(target, "lock.json"), []byte("rewritten\n"), 0600))
+	require.NoError(t, item.Verify(t.Context(), target, expected))
+	_, err = g.RunCommand("add", "lock.json")
+	require.NoError(t, err)
+	require.NoError(t, item.Verify(t.Context(), target, expected))
+	_, err = g.RunCommand("update-index", "--assume-unchanged", "lock.json")
+	require.NoError(t, err)
+	require.NoError(t, item.Verify(t.Context(), target, expected))
+	require.NoError(t, os.Remove(filepath.Join(target, "README.md")))
+	require.ErrorContains(t, item.Verify(t.Context(), target, expected), "differs")
+	_, err = g.RunCommand("checkout", "--", "README.md")
+	require.NoError(t, err)
+	require.ErrorContains(t, item.Verify(t.Context(), target, expected), "differs")
+}
+
 func TestCheckpointCopiesDoNotOverwrite(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(src, "config"), []byte("source"), 0600))

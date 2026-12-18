@@ -759,6 +759,29 @@ func TestCheckpointSetupRejectsChangedSavedDelta(t *testing.T) {
 	require.Equal(t, "setup changed\n", string(data))
 }
 
+func TestCheckpointSetupMayChangeUnrelatedTrackedFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	source, _ := handoffFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "lock.json"), []byte("base\n"), 0644))
+	runTUITestGit(t, source, "add", "lock.json")
+	runTUITestGit(t, source, "commit", "-m", "lockfile")
+	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
+	item, err := worktree.SaveCheckpoint(t.Context(), source, t.TempDir(), "snapshot", nil)
+	require.NoError(t, err)
+	expected, err := item.CheckFork(t.Context(), source)
+	require.NoError(t, err)
+	cfg := &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", SetupCommands: []string{"printf 'rewritten\\n' > lock.json && git add lock.json"}}}}
+	manager := worktree.New(git.NewWithContext(t.Context(), source), cfg)
+	dst := filepath.Join(t.TempDir(), "fork")
+	_, err = forkCheckpoint(t.Context(), manager, source, "setup-lock", dst, item.Handoff, true, expected)
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(dst, "lock.json"))
+	require.NoError(t, err)
+	require.Equal(t, "rewritten\n", string(data))
+}
+
 func TestCheckpointForkAfterSourceAttributesChange(t *testing.T) {
 	source, _ := handoffFixture(t)
 	require.NoError(t, os.WriteFile(filepath.Join(source, ".gitattributes"), []byte("*.txt diff\n"), 0644))

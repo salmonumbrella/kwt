@@ -364,12 +364,17 @@ func (b *Handoff) Verify(ctx context.Context, root string, expected *CheckpointD
 	if err != nil || strings.TrimSpace(head) != b.Base {
 		return errors.New("checkpoint checkout HEAD changed")
 	}
+	// Setup may touch other tracked files; only restored paths are checked.
+	paths := map[string]bool{}
+	for _, name := range expected.Paths() {
+		paths[name] = true
+	}
 	flags, err := handoffOutput(ctx, g, nil, nil, "ls-files", "-v", "-z")
 	if err != nil {
 		return err
 	}
 	for _, entry := range bytes.Split(flags, []byte{0}) {
-		if len(entry) >= 3 && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') {
+		if len(entry) >= 3 && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') && paths[string(entry[2:])] {
 			return errors.New("checkpoint index has hidden entries")
 		}
 	}
@@ -377,6 +382,7 @@ func (b *Handoff) Verify(ctx context.Context, root string, expected *CheckpointD
 	if err != nil {
 		return err
 	}
+	raw = scopeRaw(raw, paths)
 	added := map[string]string{}
 	for rest := expected.raw; len(rest) > 0; {
 		meta, tail, ok := bytes.Cut(rest, []byte{0})
@@ -404,45 +410,70 @@ func (b *Handoff) Verify(ctx context.Context, root string, expected *CheckpointD
 		}
 		rest = next
 	}
-	// Stage into an isolated copy of the index, retaining intent-to-add entries
-	// without changing the checkout's index or writing blobs into its object store.
-	dir, err := os.MkdirTemp("", "kwt-verify-")
+	actual, err := b.stagedDelta(ctx, g, root)
 	if err != nil {
 		return err
+	}
+	if !bytes.Equal(scopeRaw(actual, paths), expected.raw) {
+		return errors.New("checkpoint worktree differs from saved edits")
+	}
+	return nil
+}
+
+// stagedDelta reports the checkout's tracked delta from an isolated copy of the
+// index.
+func (b *Handoff) stagedDelta(ctx context.Context, g *git.Git, root string) ([]byte, error) {
+	// Retain intent-to-add entries without changing the checkout's index or
+	// writing blobs into its object store.
+	dir, err := os.MkdirTemp("", "kwt-verify-")
+	if err != nil {
+		return nil, err
 	}
 	defer os.RemoveAll(dir)
 	index, err := gitPath(g, root, "index")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	data, err := os.ReadFile(index)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	privateIndex := filepath.Join(dir, "index")
 	if err := os.WriteFile(privateIndex, data, 0600); err != nil {
-		return err
+		return nil, err
 	}
 	objects, err := gitPath(g, root, "objects")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	privateObjects := filepath.Join(dir, "objects")
 	if err := os.Mkdir(privateObjects, 0700); err != nil {
-		return err
+		return nil, err
 	}
 	env := map[string]string{"GIT_INDEX_FILE": privateIndex, "GIT_OBJECT_DIRECTORY": privateObjects, "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoteAlternate(objects)}
 	if _, err := g.RunBytesWithEnvironment(env, "add", "-u", "--"); err != nil {
-		return handoffCommandError(ctx, err, "cannot inspect checkpoint worktree")
+		return nil, handoffCommandError(ctx, err, "cannot inspect checkpoint worktree")
 	}
-	actual, err := handoffOutput(ctx, g, nil, env, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", b.Base, "--")
-	if err != nil {
-		return err
+	return handoffOutput(ctx, g, nil, env, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", b.Base, "--")
+}
+
+// scopeRaw keeps the raw records for the named paths. An empty set keeps
+// nothing, unlike an empty Git pathspec. A malformed tail is kept so that
+// callers reject it.
+func scopeRaw(raw []byte, paths map[string]bool) []byte {
+	var kept []byte
+	for rest := raw; len(rest) > 0; {
+		_, tail, ok := bytes.Cut(rest, []byte{0})
+		name, next, found := bytes.Cut(tail, []byte{0})
+		if !ok || !found {
+			return append(kept, rest...)
+		}
+		if paths[string(name)] {
+			kept = append(kept, rest[:len(rest)-len(next)]...)
+		}
+		rest = next
 	}
-	if !bytes.Equal(actual, expected.raw) {
-		return errors.New("checkpoint worktree differs from saved edits")
-	}
-	return nil
+	return kept
 }
 
 func (b *Handoff) apply(g *git.Git, env map[string]string, extra ...string) error {

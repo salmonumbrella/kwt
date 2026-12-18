@@ -238,8 +238,9 @@ skipped because the checkout already has it, even if the primary checkout's
 copy differs. Copies never overwrite an existing destination or follow a
 destination symlink. Setup runs after the restored edits have been verified and
 may leave files behind. The edits are verified again after setup, so a setup
-command that changes a restored tracked edit fails the fork and retains its
-worktree and branch. Unreviewed checkpoint forks skip copies, setup, and
+command that rewrites, stages, deletes, or reverts a restored tracked edit
+fails the fork and retains its worktree and branch. Setup may change other
+tracked files. Unreviewed checkpoint forks skip copies, setup, and
 automatic launch.
 
 Existing local and remote branches and PR imports skip `copy_files` and
