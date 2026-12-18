@@ -55,7 +55,11 @@ The JSON finding codes are `broken_worktree_backlink`,
 `registry_generation_mismatch`, `project_unreachable`, and
 `repository_identity_mismatch`, `duplicate_registry_entry`, plus
 `project_path_moved`, `stale_project_registration`, and
-`ambiguous_project_relocation` for project configuration.
+`ambiguous_project_relocation` for project configuration. Doctor also reports
+`interrupted_temporary_run` for an `exec --temp` run whose runner exited and
+whose checkout can be recovered or needs inspection. It skips active runs and
+retained leases, which are deliberate outcomes, and points to
+`kwt prune --temporary --dry-run`.
 
 `doctor --fix` handles only uniquely identified structural state. For each Git
 common directory it:
@@ -279,6 +283,7 @@ The command split is intentional:
 kwt prune                 -> kwt doctor --fix
 kwt prune --expired       -> live expiry policy; absent paths point to doctor
 kwt prune --merged        -> clean, exact merged-PR policy
+kwt prune --temporary     -> recover interrupted exec --temp runs
 ```
 
 Doctor exits `0` when healthy, `1` when findings remain, and `2` when inspection
@@ -296,8 +301,9 @@ outcomes include `removed`, `would_remove`, `missing_generation`,
 `authentication_failed`, `network_failure`, `generation_changed`,
 `expiration_policy_changed`, `head_changed`, `repository_identity_changed`, `main_worktree`,
 `locked_worktree`, `protected_session_live`,
-`protected_endpoint_inventory_incomplete`, `registration_changed`, and
-`cleanup_incomplete`.
+`protected_endpoint_inventory_incomplete`, `registration_changed`,
+`temporary_run_active`, `temporary_run_retained`,
+`temporary_creation_incomplete`, and `cleanup_incomplete`.
 `no_associated_pr` and `pr_not_merged` are normal non-candidates and do not by
 themselves make prune exit nonzero.
 An individually discovered path that cannot be inspected becomes a
