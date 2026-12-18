@@ -221,3 +221,57 @@ func TestTemporaryRecoveryGenerationChangedAfterPreview(t *testing.T) {
 	require.FileExists(t, file)
 	require.DirExists(t, state.GitDir)
 }
+
+func TestTemporaryRecoveryInvalidLeasePreservesCheckout(t *testing.T) {
+	file, l, repo := temporaryRecoveryFixture(t)
+	sharedRepo, err := git.NewWithContext(t.Context(), repo).WorktreeRepository(t.Context(), nil)
+	require.NoError(t, err)
+	before, err := sharedRepo.ObserveRegistration(t.Context(), l.Path, appworktree.TemporaryIdentityFile)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(file, []byte("{broken"), 0600))
+	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	require.Equal(t, "path_unavailable", got.Reason, got.Message)
+	require.Equal(t, file, got.File)
+	require.DirExists(t, l.Path)
+	require.FileExists(t, file)
+	after, err := sharedRepo.ObserveRegistration(t.Context(), l.Path, appworktree.TemporaryIdentityFile)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+}
+
+func TestTemporaryRecoveryStaleRegistrationChangedMarker(t *testing.T) {
+	file, l, repo := temporaryRecoveryFixture(t)
+	sharedRepo, err := git.NewWithContext(t.Context(), repo).WorktreeRepository(t.Context(), nil)
+	require.NoError(t, err)
+	registration, err := sharedRepo.ObserveRegistration(t.Context(), l.Path, appworktree.TemporaryIdentityFile)
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(l.Path))
+	require.NoError(t, os.WriteFile(filepath.Join(registration.GitDir, appworktree.TemporaryIdentityFile), []byte("00000000000000000000000000000000\n"), 0600))
+	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	require.Equal(t, "generation_changed", got.Reason, got.Message)
+	require.DirExists(t, registration.GitDir)
+	require.DirExists(t, filepath.Dir(l.Path))
+	require.FileExists(t, file)
+}
+
+func TestTemporaryRecoveryUnknownChild(t *testing.T) {
+	file, l, _ := temporaryRecoveryFixture(t)
+	l.State, l.RunnerPGID, l.ChildPID = "running", 0, 0
+	require.NoError(t, l.Write(filepath.Dir(file)))
+	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
+	require.DirExists(t, l.Path)
+	require.FileExists(t, file)
+}
+
+func TestTemporaryRecoveryReplacedDirectory(t *testing.T) {
+	file, l, _ := temporaryRecoveryFixture(t)
+	require.NoError(t, os.Rename(l.Path, l.Path+".original"))
+	require.NoError(t, os.Mkdir(l.Path, 0700))
+	require.NoError(t, os.Rename(filepath.Join(l.Path+".original", ".git"), filepath.Join(l.Path, ".git")))
+	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	require.Equal(t, "path_unavailable", got.Reason, got.Message)
+	require.DirExists(t, l.Path)
+	require.DirExists(t, l.Path+".original")
+	require.FileExists(t, file)
+}

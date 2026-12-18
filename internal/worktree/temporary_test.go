@@ -78,3 +78,22 @@ func TestExecTempDiscardPreservesChangedCheckout(t *testing.T) {
 		})
 	}
 }
+
+func TestExecTempLeaseHomeFailureLeavesNoCheckout(t *testing.T) {
+	repo := NewTestRepository(t)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
+	invalidHome := filepath.Join(t.TempDir(), "not-a-directory")
+	require.NoError(t, os.WriteFile(invalidHome, []byte("fixture"), 0600))
+	t.Setenv("KWT_HOME", invalidHome)
+	_, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD")
+	require.Error(t, err)
+	entries, err := os.ReadDir(tmp)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	output, err := git.New(repo.Path).RunWithContext(t.Context(), "worktree", "list", "--porcelain")
+	require.NoError(t, err)
+	require.NotContains(t, output, "kwt-exec-")
+}
