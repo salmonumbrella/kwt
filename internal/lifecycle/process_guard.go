@@ -62,32 +62,48 @@ func processIDStrings(pids []int32) []string {
 	return values
 }
 
-func rejectProcessesUsingWorktree(ctx context.Context, path string) error {
+type worktreeProcessSnapshot struct {
+	workingDirectories map[int32]string
+	uninspectablePIDs  []int32
+}
+
+func systemWorktreeProcessSnapshot(ctx context.Context) (worktreeProcessSnapshot, error) {
 	processes, err := process.ProcessesWithContext(ctx)
 	if err != nil {
-		return fmt.Errorf("inspect process working directories: %w", err)
+		return worktreeProcessSnapshot{}, fmt.Errorf("inspect process working directories: %w", err)
 	}
 	candidates := make([]worktreeProcess, len(processes))
 	for index, candidate := range processes {
 		candidates[index] = systemWorktreeProcess{Process: candidate}
 	}
-	return rejectProcessCandidatesUsingWorktree(ctx, path, candidates)
+	return snapshotWorktreeProcesses(ctx, candidates)
 }
 
-func rejectProcessCandidatesUsingWorktree(
-	ctx context.Context,
-	path string,
-	processes []worktreeProcess,
-) error {
+func rejectProcessesUsingWorktree(ctx context.Context, path string) error {
+	snapshot, err := systemWorktreeProcessSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	return snapshot.reject(path)
+}
+
+func rejectProcessCandidatesUsingWorktree(ctx context.Context, path string, processes []worktreeProcess) error {
+	snapshot, err := snapshotWorktreeProcesses(ctx, processes)
+	if err != nil {
+		return err
+	}
+	return snapshot.reject(path)
+}
+
+func snapshotWorktreeProcesses(ctx context.Context, processes []worktreeProcess) (worktreeProcessSnapshot, error) {
 	currentUser, err := user.Current()
 	if err != nil {
-		return fmt.Errorf("resolve current user for process inspection: %w", err)
+		return worktreeProcessSnapshot{}, fmt.Errorf("resolve current user for process inspection: %w", err)
 	}
-	pids := make([]int32, 0)
-	uninspectablePIDs := make([]int32, 0)
+	snapshot := worktreeProcessSnapshot{workingDirectories: make(map[int32]string)}
 	for _, candidate := range processes {
 		if err := ctx.Err(); err != nil {
-			return err
+			return worktreeProcessSnapshot{}, err
 		}
 		workingDirectory, err := candidate.CwdWithContext(ctx)
 		if err != nil || workingDirectory == "" {
@@ -97,21 +113,32 @@ func rejectProcessCandidatesUsingWorktree(
 			}
 			username, usernameErr := candidate.UsernameWithContext(ctx)
 			if usernameErr == nil && username == currentUser.Username {
-				uninspectablePIDs = append(uninspectablePIDs, candidate.pid())
+				snapshot.uninspectablePIDs = append(snapshot.uninspectablePIDs, candidate.pid())
 			}
 			continue
 		}
+		snapshot.workingDirectories[candidate.pid()] = workingDirectory
+	}
+	if err := ctx.Err(); err != nil {
+		return worktreeProcessSnapshot{}, err
+	}
+	slices.Sort(snapshot.uninspectablePIDs)
+	return snapshot, nil
+}
+
+func (snapshot worktreeProcessSnapshot) reject(path string) error {
+	var pids []int32
+	for pid, workingDirectory := range snapshot.workingDirectories {
 		if utils.IsSameOrChildPath(workingDirectory, path) {
-			pids = append(pids, candidate.pid())
+			pids = append(pids, pid)
 		}
 	}
 	if len(pids) > 0 {
 		slices.Sort(pids)
 		return &worktreeProcessConditionError{pids: pids}
 	}
-	if len(uninspectablePIDs) > 0 {
-		slices.Sort(uninspectablePIDs)
-		return &worktreeProcessInspectionError{pids: uninspectablePIDs}
+	if len(snapshot.uninspectablePIDs) > 0 {
+		return &worktreeProcessInspectionError{pids: snapshot.uninspectablePIDs}
 	}
 	return nil
 }

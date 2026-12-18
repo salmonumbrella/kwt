@@ -80,7 +80,7 @@ func temporaryRequest(l appworktree.TemporaryLease) shared.RemovalRequest {
 	return shared.RemovalRequest{Path: l.Path, Authority: shared.MatchingIdentity, Identity: shared.IdentityPolicy{FileName: appworktree.TemporaryIdentityFile, Value: l.Generation}, Conditions: &shared.RemovalConditions{Head: l.Head, RequireClean: true, IncludeIgnored: true}}
 }
 
-func temporaryChecks(ctx context.Context, l appworktree.TemporaryLease, inspect func(shared.RemovalRequest) (shared.RemovalCheck, error), cfg *models.Config) (func() error, error) {
+func temporaryChecks(ctx context.Context, l appworktree.TemporaryLease, inspect func(shared.RemovalRequest) (shared.RemovalCheck, error), cfg *models.Config, checkProcesses func(context.Context, string) error) (func() error, error) {
 	id, err := appworktree.TemporaryDirectoryID(l.Path)
 	if err != nil || id == "" || id != l.DirectoryID {
 		return nil, errors.New("checkout directory identity changed or is unavailable")
@@ -112,7 +112,7 @@ func temporaryChecks(ctx context.Context, l appworktree.TemporaryLease, inspect 
 			}
 		}
 	}
-	if err := rejectProcessesUsingWorktree(ctx, l.Path); err != nil {
+	if err := checkProcesses(ctx, l.Path); err != nil {
 		return nil, err
 	}
 	return PrepareCoreWorkspaceRemoval(ctx, cfg, l.Path, l.Generation)
@@ -122,8 +122,30 @@ type temporaryError struct{ reason, message string }
 
 func (e *temporaryError) Error() string { return e.message }
 
+// TemporaryReviewer shares an advisory process snapshot across lease inspections.
+// It must be used sequentially; removal always rechecks processes under the claim.
+type TemporaryReviewer struct {
+	snapshot *worktreeProcessSnapshot
+}
+
+func (r *TemporaryReviewer) checkProcesses(ctx context.Context, path string) error {
+	if r.snapshot == nil {
+		snapshot, err := systemWorktreeProcessSnapshot(ctx)
+		if err != nil {
+			return err
+		}
+		r.snapshot = &snapshot
+	}
+	return r.snapshot.reject(path)
+}
+
 // ReviewTemporaryRun classifies a lease and, only when requested, removes its verified artifacts.
 func ReviewTemporaryRun(ctx context.Context, cfg *models.Config, file string, remove bool) TemporaryDecision {
+	return (&TemporaryReviewer{}).ReviewTemporaryRun(ctx, cfg, file, remove)
+}
+
+// ReviewTemporaryRun classifies a lease using shared advisory observations.
+func (r *TemporaryReviewer) ReviewTemporaryRun(ctx context.Context, cfg *models.Config, file string, remove bool) TemporaryDecision {
 	d := TemporaryDecision{File: file}
 	l, err := appworktree.ReadTemporaryLease(file)
 	if err != nil {
@@ -166,7 +188,7 @@ func ReviewTemporaryRun(ctx context.Context, cfg *models.Config, file string, re
 	if !observed.Exists {
 		_, err = PrepareCoreWorkspaceRemoval(ctx, cfg, l.Path, l.Generation)
 	} else {
-		_, err = temporaryChecks(ctx, l, func(req shared.RemovalRequest) (shared.RemovalCheck, error) { return repo.InspectRemoval(ctx, req) }, cfg)
+		_, err = temporaryChecks(ctx, l, func(req shared.RemovalRequest) (shared.RemovalCheck, error) { return repo.InspectRemoval(ctx, req) }, cfg, r.checkProcesses)
 	}
 	if err != nil {
 		var te *temporaryError
@@ -209,7 +231,7 @@ func ReviewTemporaryRun(ctx context.Context, cfg *models.Config, file string, re
 		} else {
 			req := temporaryRequest(l)
 			req.Claim = func(_ context.Context, _ func() error, removeWorktree func() (shared.RemovalResult, error)) (bool, error) {
-				cleanup, err = temporaryChecks(ctx, l, func(req shared.RemovalRequest) (shared.RemovalCheck, error) { return s.InspectRemoval(ctx, req) }, cfg)
+				cleanup, err = temporaryChecks(ctx, l, func(req shared.RemovalRequest) (shared.RemovalCheck, error) { return s.InspectRemoval(ctx, req) }, cfg, rejectProcessesUsingWorktree)
 				if err != nil {
 					return false, err
 				}

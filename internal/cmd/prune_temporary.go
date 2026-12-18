@@ -31,6 +31,7 @@ func reviewTemporaryRuns(ctx context.Context, cfg *models.Config, remove bool) (
 		return nil, err
 	}
 	results := make([]lifecycle.TemporaryDecision, 0, len(entries))
+	var reviewer lifecycle.TemporaryReviewer
 	for _, entry := range entries {
 		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
@@ -40,7 +41,7 @@ func reviewTemporaryRuns(ctx context.Context, cfg *models.Config, remove bool) (
 		if !remove {
 			runCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		}
-		result := lifecycle.ReviewTemporaryRun(runCtx, cfg, filepath.Join(dir, entry.Name()), remove)
+		result := reviewer.ReviewTemporaryRun(runCtx, cfg, filepath.Join(dir, entry.Name()), remove)
 		cancel()
 		results = append(results, result)
 	}
