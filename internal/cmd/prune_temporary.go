@@ -53,23 +53,33 @@ func temporaryOutcome(d lifecycle.TemporaryDecision) prunepolicy.Outcome {
 	if path == "" {
 		path = d.File
 	}
-	o := prunepolicy.Outcome{Path: path, Reason: prunepolicy.Reason(d.Reason), Message: d.Message}
+	return prunepolicy.Outcome{Path: path, Reason: prunepolicy.Reason(d.Reason), Message: d.Message, Evidence: temporaryEvidence(d), Remediation: temporaryRemediation(d)}
+}
+
+func temporaryEvidence(d lifecycle.TemporaryDecision) map[string]string {
+	evidence := map[string]string{"lease_file": d.File}
 	if d.Lease.RunID != "" {
-		o.Evidence = map[string]string{"run_id": d.Lease.RunID, "state": d.Lease.State}
+		evidence["run_id"], evidence["state"] = d.Lease.RunID, d.Lease.State
 	}
+	return evidence
+}
+
+func temporaryRemediation(d lifecycle.TemporaryDecision) string {
 	switch d.Reason {
 	case "dirty_worktree":
-		o.Remediation = "Review or save the files, then remove the checkout by hand; --temporary never deletes dirty or ignored output."
+		return "Review or save the files, then remove the checkout by hand; --temporary never deletes dirty or ignored output."
 	case "locked_worktree":
-		o.Remediation = "Unlock the worktree with git worktree unlock, then retry."
+		return "Unlock the worktree with git worktree unlock, then retry."
 	case "worktree_in_use":
-		o.Remediation = "Stop the listed processes and retry."
+		return "Stop the listed processes and retry."
 	case "temporary_creation_incomplete":
-		o.Remediation = "Inspect the checkout and registration; once the checkout is confirmed gone, use git worktree prune and retry."
-	case "generation_changed", "head_changed", "repository_identity_changed", "backlink_changed", "registration_changed", "path_unavailable":
-		o.Remediation = "Inspect the checkout and its Git registration before removing it by hand."
+		return "Inspect the checkout and registration; once the checkout is confirmed gone, use git worktree prune and retry."
+	case "path_unavailable":
+		return "If the repository or checkout is confirmed gone, or the lease is unreadable, delete the lease file " + d.File + "; otherwise inspect the checkout and its Git registration before removing it by hand."
+	case "generation_changed", "head_changed", "repository_identity_changed", "backlink_changed", "registration_changed":
+		return "Inspect the checkout and its Git registration before removing it by hand."
 	}
-	return o
+	return ""
 }
 
 func runPruneTemporary(cmd *cobra.Command) error {
@@ -118,8 +128,20 @@ func temporaryDoctorFindings(ctx context.Context, cfg *models.Config) (map[strin
 		if d.Reason == "temporary_run_active" || d.Reason == "temporary_run_retained" {
 			continue
 		}
-		o := temporaryOutcome(d)
-		findings[d.Lease.CommonDir] = append(findings[d.Lease.CommonDir], maintenance.Finding{Code: maintenance.InterruptedTemporaryRun, Severity: maintenance.SeverityWarning, Path: o.Path, Message: fmt.Sprintf("%s: %s", d.Lease.State, d.Message), Remediation: "Preview recovery with kwt prune --temporary --dry-run.", Evidence: map[string]string{"run_id": d.Lease.RunID, "state": d.Lease.State, "reason": d.Reason}})
+		findings[d.Lease.CommonDir] = append(findings[d.Lease.CommonDir], temporaryFinding(d))
 	}
 	return findings, nil
+}
+
+func temporaryFinding(d lifecycle.TemporaryDecision) maintenance.Finding {
+	o := temporaryOutcome(d)
+	message, remediation := d.Message, "Preview recovery with kwt prune --temporary --dry-run."
+	if d.Lease.State != "" {
+		message = fmt.Sprintf("%s: %s", d.Lease.State, d.Message)
+	}
+	if d.Reason == "path_unavailable" {
+		remediation = o.Remediation
+	}
+	o.Evidence["reason"] = d.Reason
+	return maintenance.Finding{Code: maintenance.InterruptedTemporaryRun, Severity: maintenance.SeverityWarning, Path: o.Path, Message: message, Remediation: remediation, Evidence: o.Evidence}
 }
