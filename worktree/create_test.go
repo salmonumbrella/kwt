@@ -233,6 +233,7 @@ func TestCreationListHookProcess(t *testing.T) {
 	if root == "" {
 		return
 	}
+	require.Equal(t, "1", os.Getenv("KWT_CREATION_HOOK"))
 	repo := open(t, root, kwtPolicy())
 	entries, err := repo.List(t.Context(), worktree.IdentityPolicy{FileName: "kwt-generation", Generate: true})
 	require.NoError(t, err)

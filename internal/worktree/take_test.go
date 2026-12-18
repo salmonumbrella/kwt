@@ -603,3 +603,16 @@ func TestCheckpointSetupRefusesRestoredCopy(t *testing.T) {
 	require.Equal(t, "restored", string(data))
 	require.NoFileExists(t, marker)
 }
+
+func TestCheckpointSetupPreflightsAllCopies(t *testing.T) {
+	r := NewTestRepository(t)
+	require.NoError(t, os.WriteFile(filepath.Join(r.Path, "other"), []byte("source"), 0644))
+	dst := filepath.Join(t.TempDir(), "dst")
+	m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"other", "README.md"}}}})
+	_, err := m.Create(t.Context(), CreateOptions{Branch: "fork", Path: dst, NewBranch: true, SkipSetup: true})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dst, "README.md"), []byte("saved"), 0644))
+	err = m.RunCheckpointSetup(t.Context(), "fork", dst, []string{"README.md"})
+	require.ErrorContains(t, err, "conflicts")
+	require.NoFileExists(t, filepath.Join(dst, "other"))
+}

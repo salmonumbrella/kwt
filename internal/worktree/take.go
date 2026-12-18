@@ -372,33 +372,12 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 			return nil, err
 		}
 	}
-	resolvedRoot, err := filepath.EvalSymlinks(dst)
-	if err != nil {
-		return nil, err
+	selected := make([]string, len(takes))
+	for i, take := range takes {
+		selected[i] = take.path
 	}
-	for _, file := range copies {
-		copyPath := filepath.Join(resolvedRoot, file)
-		resolved, err := resolveCopyPath(copyPath)
-		if err != nil {
-			return nil, fmt.Errorf("resolve copy_files destination %q: %w", file, err)
-		}
-		rel, err := filepath.Rel(resolvedRoot, resolved)
-		if err != nil || (rel != "." && !filepath.IsLocal(rel)) {
-			return nil, fmt.Errorf("copy_files destination %q escapes worktree", file)
-		}
-		if resolved == copyPath {
-			continue
-		}
-		for _, sel := range takes {
-			selected, err := resolveCopyPath(filepath.Join(dst, filepath.FromSlash(sel.path)))
-			if err != nil {
-				return nil, err
-			}
-			rel, err := filepath.Rel(selected, resolved)
-			if err == nil && (rel == "." || filepath.IsLocal(rel)) {
-				return nil, fmt.Errorf("copy_files match %q conflicts with --take %q", file, sel.path)
-			}
-		}
+	if err := checkCopyDestinations(dst, copies, selected, false); err != nil {
+		return nil, err
 	}
 	after, err := captureTakes(ctx, root, filepath.Dir(patch), takes, copies, "")
 	if err != nil {
@@ -419,34 +398,60 @@ func (m *Manager) RunCheckpointSetup(ctx context.Context, branch, dst string, re
 	if err != nil {
 		return err
 	}
-	root, err := filepath.EvalSymlinks(dst)
-	if err != nil {
+	if err := checkCopyDestinations(dst, copies, restored, true); err != nil {
 		return err
-	}
-	for _, file := range copies {
-		resolved, err := resolveCopyPath(filepath.Join(root, file))
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, resolved)
-		if err != nil || (rel != "." && !filepath.IsLocal(rel)) {
-			return fmt.Errorf("copy_files destination %q escapes worktree", file)
-		}
-		for _, path := range restored {
-			selected, err := resolveCopyPath(filepath.Join(root, filepath.FromSlash(path)))
-			if err != nil {
-				return err
-			}
-			selectedRel, err := filepath.Rel(root, selected)
-			if err != nil || overlaps(filepath.ToSlash(file), path) || overlaps(filepath.ToSlash(rel), filepath.ToSlash(selectedRel)) {
-				return fmt.Errorf("copy_files match %q conflicts with restored path %q", file, path)
-			}
-		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	m.runPostWorktreeSetupWithCopies(ctx, branch, dst, copies)
+	return nil
+}
+
+// checkCopyDestinations resolves each selected path once and validates every copy
+// before setup starts. Takes already reject lexical overlaps while capturing;
+// checkpoints must also reject lexical and bidirectional resolved overlaps.
+func checkCopyDestinations(dst string, copies, selected []string, checkpoint bool) error {
+	root, err := filepath.EvalSymlinks(dst)
+	if err != nil {
+		return err
+	}
+	resolvedSelected := make([]string, len(selected))
+	selectedResolved := make([]bool, len(selected))
+	for _, file := range copies {
+		copyPath := filepath.Join(root, file)
+		resolved, err := resolveCopyPath(copyPath)
+		if err != nil {
+			return fmt.Errorf("resolve copy_files destination %q: %w", file, err)
+		}
+		rel, err := filepath.Rel(root, resolved)
+		if err != nil || (rel != "." && !filepath.IsLocal(rel)) {
+			return fmt.Errorf("copy_files destination %q escapes worktree", file)
+		}
+		for i, path := range selected {
+			if !checkpoint && resolved == copyPath {
+				continue
+			}
+			if !selectedResolved[i] {
+				resolvedSelected[i], err = resolveCopyPath(filepath.Join(root, filepath.FromSlash(path)))
+				if err != nil {
+					return err
+				}
+				selectedResolved[i] = true
+			}
+			if checkpoint {
+				selectedRel, err := filepath.Rel(root, resolvedSelected[i])
+				if err != nil || overlaps(filepath.ToSlash(file), path) || overlaps(filepath.ToSlash(rel), filepath.ToSlash(selectedRel)) {
+					return fmt.Errorf("copy_files match %q conflicts with restored path %q", file, path)
+				}
+			} else if resolved != copyPath {
+				rel, err := filepath.Rel(resolvedSelected[i], resolved)
+				if err == nil && (rel == "." || filepath.IsLocal(rel)) {
+					return fmt.Errorf("copy_files match %q conflicts with --take %q", file, path)
+				}
+			}
+		}
+	}
 	return nil
 }
 

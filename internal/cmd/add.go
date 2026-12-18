@@ -147,6 +147,11 @@ func init() {
 }
 
 func runAdd(cmd *cobra.Command, args []string) error {
+	// A native checkout hook inherits the reservation holder’s environment.
+	// Decline before acquiring the project claim held by its parent.
+	if os.Getenv("KWT_CREATION_HOOK") == "1" && (addCheckpoint != "" || commandFlagChanged(cmd, "checkpoint")) {
+		return shared.ErrCreationInProgress
+	}
 	commandContext := cmd.Context()
 	if commandContext == nil {
 		commandContext = context.Background()

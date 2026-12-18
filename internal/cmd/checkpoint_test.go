@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 
 	"os"
@@ -23,6 +24,7 @@ import (
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 func TestCheckpointSubprocess(t *testing.T) {
@@ -436,4 +438,91 @@ func TestCheckpointForkChecksRestoredPathsWithoutPriorCheck(t *testing.T) {
 	data, readErr := os.ReadFile(filepath.Join(created.Path, "README.md"))
 	require.NoError(t, readErr)
 	require.Equal(t, "saved\n", string(data))
+}
+
+func TestCheckpointReservationReentrantHookDoesNotWait(t *testing.T) {
+	t.Setenv("KWT_CREATION_HOOK", "1")
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	err := retryCheckpointReservation(ctx, func() error { return shared.ErrCreationInProgress })
+	require.ErrorIs(t, err, shared.ErrCreationInProgress)
+}
+
+func TestHandoffFromCreationHookFailsBeforeProjectClaim(t *testing.T) {
+	t.Setenv("KWT_CREATION_HOOK", "1")
+	_, err := materializeHandoff(t.Context(), "/missing", "fork", &worktree.Handoff{}, &models.Config{})
+	require.ErrorIs(t, err, shared.ErrCreationInProgress)
+}
+
+func TestCheckpointFromCreationHookFailsBeforeProjectClaim(t *testing.T) {
+	t.Setenv("KWT_CREATION_HOOK", "1")
+	old := addCheckpoint
+	addCheckpoint = "checkpoint-id"
+	t.Cleanup(func() { addCheckpoint = old })
+	require.ErrorIs(t, runAdd(addCmd, nil), shared.ErrCreationInProgress)
+}
+
+func TestCheckpointReservationWaitHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	attempts := 0
+	err := retryCheckpointReservation(ctx, func() error {
+		attempts++
+		cancel()
+		return shared.ErrCreationInProgress
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, attempts)
+}
+
+func TestCheckpointForkConcurrentProcessesWithReentrantSlowHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX checkout hook")
+	}
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, _ := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	runTUITestGit(t, root, "remote", "add", "origin", "https://github.com/acme/widget.git")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "README.md"), []byte("checkpoint edit\n"), 0644))
+	out, diag, err := runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "save", "--label", "race")
+	require.NoError(t, err, "%s %s", out, diag)
+	var saved struct{ ID string }
+	require.NoError(t, json.Unmarshal(out, &saved))
+	dest := t.TempDir()
+	hooks := t.TempDir()
+	entered, nested := filepath.Join(dest, "entered"), filepath.Join(dest, "nested-result")
+	script := fmt.Sprintf("#!/bin/sh\nif mkdir %q 2>/dev/null; then\n (cd %q; unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; %q add -b nested %q --checkpoint %q --no-launch >%q 2>&1; echo $? >>%q)\n sleep 6\nfi\n", entered, root, binary, filepath.Join(dest, "nested"), saved.ID, nested, nested)
+	require.NoError(t, os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte(script), 0700))
+	runTUITestGit(t, root, "config", "core.hooksPath", hooks)
+	type result struct {
+		out, diag []byte
+		err       error
+	}
+	first := make(chan result, 1)
+	go func() {
+		o, d, e := runInventoryCommand(t, binary, home, root, "add", "-b", "first", filepath.Join(dest, "first"), "--checkpoint", saved.ID, "--no-launch")
+		first <- result{o, d, e}
+	}()
+	require.Eventually(t, func() bool { _, e := os.Stat(entered); return e == nil }, 10*time.Second, 20*time.Millisecond)
+	secondOut, secondDiag, secondErr := runInventoryCommand(t, binary, home, root, "add", "-b", "second", filepath.Join(dest, "second"), "--checkpoint", saved.ID, "--no-launch")
+	firstResult := <-first
+	require.NoError(t, firstResult.err, "%s %s", firstResult.out, firstResult.diag)
+	require.NoError(t, secondErr, "%s %s", secondOut, secondDiag)
+	message, err := os.ReadFile(nested)
+	require.NoError(t, err)
+	require.Contains(t, string(message), "worktree creation in progress")
+	for _, branch := range []string{"first", "second"} {
+		data, err := os.ReadFile(filepath.Join(dest, branch, "README.md"))
+		require.NoError(t, err)
+		require.Equal(t, "checkpoint edit\n", string(data))
+	}
+	results := make(chan result, 2)
+	for _, path := range []string{"same-one", "same-two"} {
+		go func() {
+			o, d, e := runInventoryCommand(t, binary, home, root, "add", "-b", "same-branch", filepath.Join(dest, path), "--checkpoint", saved.ID, "--no-launch")
+			results <- result{o, d, e}
+		}()
+	}
+	a, b := <-results, <-results
+	require.NotEqual(t, a.err == nil, b.err == nil, "first: %s %s; second: %s %s", a.out, a.diag, b.out, b.diag)
 }

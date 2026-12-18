@@ -71,7 +71,15 @@ func (r *Repository) createReentrant(ctx context.Context, req CreateRequest) (re
 		return result, err
 	}
 	defer func() { err = errors.Join(err, reservation.release()) }()
-	result, err = r.create(ctx, req)
+	// The child Git process passes this marker to native hooks, allowing nested
+	// creations to decline instead of waiting on their own reservation.
+	hookRepo := *r
+	env := r.runner.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	hookRepo.runner.Env = append(append([]string(nil), env...), "KWT_CREATION_HOOK=1")
+	result, err = hookRepo.create(ctx, req)
 	if err != nil {
 		return result, err
 	}

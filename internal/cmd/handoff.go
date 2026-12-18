@@ -100,6 +100,9 @@ func handoffRoot(ctx context.Context) (string, error) {
 }
 
 func materializeHandoff(ctx context.Context, root, branch string, b *worktree.Handoff, cfg *models.Config) (string, error) {
+	if os.Getenv("KWT_CREATION_HOOK") == "1" {
+		return "", shared.ErrCreationInProgress
+	}
 	g := git.NewOffline(ctx, root, credentials.ProtectedNames(cfg))
 	checked, err := g.RunCommand("check-ref-format", "--branch", branch)
 	if err != nil || strings.TrimSuffix(checked, "\n") != branch {
@@ -182,7 +185,7 @@ func installHandoff(ctx context.Context, root string, created shared.CreateResul
 func retryCheckpointReservation(ctx context.Context, operation func() error) error {
 	for {
 		err := operation()
-		if !errors.Is(err, shared.ErrCreationInProgress) {
+		if !errors.Is(err, shared.ErrCreationInProgress) || os.Getenv("KWT_CREATION_HOOK") == "1" {
 			return err
 		}
 		select {
