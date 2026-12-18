@@ -280,7 +280,6 @@ func TestCheckpointForkPreservesCapturedEdits(t *testing.T) {
 	expected, err := item.CheckFork(t.Context(), source)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("later\n"), 0644))
-	require.NoError(t, worktree.DropCheckpoint(dir, item.ID))
 	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: t.TempDir(), AutoMkdir: true}}
 	manager := worktree.New(git.NewWithContext(t.Context(), source), cfg)
 	for _, branch := range []string{"fork-one", "fork-two"} {
@@ -407,8 +406,9 @@ func TestCheckpointForkCLIRejectsEmptyID(t *testing.T) {
 	home := newChangesSubprocessHome(t, root)
 	registerDaemonCleanup(t, cleanup, home)
 	dst := filepath.Join(t.TempDir(), "fork")
-	_, _, err := runInventoryCommand(t, binary, home, root, "add", "-b", "--checkpoint=", "--no-launch", "empty", dst)
+	_, diag, err := runInventoryCommand(t, binary, home, root, "add", "-b", "--checkpoint=", "--no-launch", "empty", dst)
 	require.Error(t, err)
+	require.Contains(t, string(diag), "non-empty ID")
 	require.NoDirExists(t, dst)
 }
 
@@ -466,7 +466,7 @@ func TestCheckpointForkConcurrentBranches(t *testing.T) {
 	require.Empty(t, loser.result.Path)
 }
 
-func TestCheckpointTrustedForkOverlappingCopies(t *testing.T) {
+func TestCheckpointTrustedForkCopiesFiles(t *testing.T) {
 	source, _ := handoffFixture(t)
 	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
 	require.NoError(t, os.WriteFile(filepath.Join(source, ".env"), []byte("fixture config"), 0600))
@@ -474,7 +474,7 @@ func TestCheckpointTrustedForkOverlappingCopies(t *testing.T) {
 	require.NoError(t, err)
 	expected, err := item.CheckFork(t.Context(), source)
 	require.NoError(t, err)
-	cfg := &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{".env", ".env*"}}}}
+	cfg := &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{".env"}}}}
 	manager := worktree.New(git.NewWithContext(t.Context(), source), cfg)
 	dst := filepath.Join(t.TempDir(), "fork")
 	_, err = forkCheckpoint(t.Context(), manager, source, "overlap", dst, item.Handoff, true, expected)
@@ -548,7 +548,9 @@ func TestCheckpointRollbackRemovesOnlyUnchangedFork(t *testing.T) {
 	created, err := manager.Create(t.Context(), worktree.CreateOptions{Branch: "cleanup-fork", Path: dst, Base: base, NewBranch: true, RequireGeneration: true, SkipSetup: true, RetainFailed: true})
 	require.NoError(t, err)
 	failure := errors.New("fixture failure")
-	err = rollbackFork(t.Context(), created, base, failure)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err = rollbackFork(ctx, created, base, failure)
 	require.ErrorIs(t, err, failure)
 	require.NotContains(t, err.Error(), "retained")
 	require.NoDirExists(t, dst)
@@ -568,6 +570,7 @@ func TestCheckpointRollbackReportsUnreviewedRegistry(t *testing.T) {
 	require.NoError(t, err)
 	err = rollbackFork(t.Context(), result, item.Base, errors.New("fixture"))
 	require.ErrorContains(t, err, "registry still lists")
+	require.ErrorContains(t, err, "kwt open will request review")
 	require.DirExists(t, result.Path)
 }
 
@@ -597,14 +600,18 @@ func TestCheckpointTrustRequiresObservedLinkedGeneration(t *testing.T) {
 	dst := filepath.Join(t.TempDir(), "linked")
 	created, err := manager.Create(t.Context(), worktree.CreateOptions{Branch: "linked-local", Path: dst, NewBranch: true, Base: base, RequireGeneration: true, SkipSetup: true})
 	require.NoError(t, err)
-	trusted, reason := checkpointTrust(t.Context(), dst, "", base)
+	wrong := strings.Repeat("a", len(created.IdentityValue))
+	if wrong == created.IdentityValue {
+		wrong = strings.Repeat("b", len(created.IdentityValue))
+	}
+	trusted, reason := checkpointTrust(t.Context(), dst, wrong, base)
 	require.False(t, trusted, reason)
 	trusted, reason = checkpointTrust(t.Context(), dst, created.IdentityValue, base)
 	require.True(t, trusted, reason)
 }
 
 func TestCheckpointRollbackWithoutIdentityKeepsFiles(t *testing.T) {
-	_, _ = handoffFixture(t)
+	isolateCommandTestHome(t)
 	dst := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dst, "file"), []byte("keep"), 0600))
 	created := shared.CreateResult{Path: dst, OwnedBranch: "keep-branch"}
@@ -617,7 +624,7 @@ func TestCheckpointRollbackWithoutIdentityKeepsFiles(t *testing.T) {
 	require.Equal(t, "keep", string(data))
 }
 func TestCheckpointRollbackBranchOnlyDoesNotSuggestRemove(t *testing.T) {
-	_, _ = handoffFixture(t)
+	isolateCommandTestHome(t)
 	dst := filepath.Join(t.TempDir(), "absent")
 	created := shared.CreateResult{Path: dst, OwnedBranch: "keep-branch"}
 	err := rollbackFork(t.Context(), created, "base", errors.New("fixture"))

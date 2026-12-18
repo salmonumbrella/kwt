@@ -59,7 +59,7 @@ func TestDefaultWorktreeBaseUsesPrimaryBranch(t *testing.T) {
 	}
 }
 
-func TestOfflineDefaultPrefersCurrentMain(t *testing.T) {
+func TestOfflineDefaultDoesNotUnconditionallyUseCachedRef(t *testing.T) {
 	repo := NewTestRepository(t)
 	old := strings.TrimSpace(gitOutput(t, repo.Path, "rev-parse", "HEAD"))
 	require.NoError(t, repo.run("update-ref", "refs/kwt/origin/default", old))

@@ -326,7 +326,15 @@ func TestCheckpointSourceLocalRequiresStructuralPrimaryOrMarker(t *testing.T) {
 	require.NoError(t, markLocalOrigin(t.Context(), worktrees, linked, generation))
 	local, reason = SourceLocal(t.Context(), linked)
 	require.True(t, local, reason)
-	require.False(t, LocalOrigin(t.Context(), worktrees, linked, strings.Repeat("a", 32)))
+	wrong := strings.Repeat("a", len(generation))
+	if wrong == generation {
+		wrong = strings.Repeat("b", len(generation))
+	}
+	require.False(t, LocalOrigin(t.Context(), worktrees, linked, wrong))
+	local, reason = SourceLocalAtGeneration(t.Context(), linked, wrong)
+	require.False(t, local, reason)
+	local, reason = SourceLocalAtGeneration(t.Context(), linked, generation)
+	require.True(t, local, reason)
 }
 
 func TestCheckpointBaseMustBeInLocalDefaultHistory(t *testing.T) {
@@ -376,7 +384,7 @@ func TestCheckpointVerifyRejectsStagedEdits(t *testing.T) {
 	g := git.NewOffline(t.Context(), target, nil)
 	_, err = g.RunCommand("add", "README.md")
 	require.NoError(t, err)
-	require.Error(t, item.Verify(t.Context(), target, expected))
+	require.ErrorContains(t, item.Verify(t.Context(), target, expected), "staged changes")
 }
 
 func TestCheckpointCopiesDoNotOverwrite(t *testing.T) {
@@ -393,12 +401,14 @@ func TestCheckpointCopyRejectsSymlinkDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires symlinks")
 	}
-	src, dst, outside := t.TempDir(), t.TempDir(), t.TempDir()
+	src, dst := t.TempDir(), t.TempDir()
+	inside := filepath.Join(dst, "real")
+	require.NoError(t, os.Mkdir(inside, 0700))
 	require.NoError(t, os.Mkdir(filepath.Join(src, "dir"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(src, "dir", "config"), []byte("source"), 0600))
-	require.NoError(t, os.Symlink(outside, filepath.Join(dst, "dir")))
+	require.NoError(t, os.Symlink("real", filepath.Join(dst, "dir")))
 	require.NotEmpty(t, copyFileMatchesInRoot(src, dst, []string{filepath.Join("dir", "config")}, true))
-	require.NoFileExists(t, filepath.Join(outside, "config"))
+	require.NoFileExists(t, filepath.Join(inside, "config"))
 }
 
 func TestCheckpointCopyOverlapSkipsTrackedFiles(t *testing.T) {
@@ -524,7 +534,7 @@ func TestCheckpointSetupRejectsInvalidTemplate(t *testing.T) {
 	repo, _ := checkpointFixture(t)
 	m := New(git.NewWithContext(t.Context(), repo.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", SetupCommands: []string{"echo {{.Unknown}}"}}}})
 	err := m.RunCheckpointSetup(t.Context(), "test", t.TempDir(), nil, func() error { return nil })
-	require.Error(t, err)
+	require.ErrorContains(t, err, "setup command template")
 }
 
 func TestCheckpointTrustRechecksDefaultHistory(t *testing.T) {
@@ -579,24 +589,6 @@ func TestCheckpointVerifyAddedFileSHA256(t *testing.T) {
 	require.NoError(t, item.Verify(t.Context(), dst, expected))
 }
 
-func TestCheckpointTakeMarksOnlyLocalSources(t *testing.T) {
-	repo, _ := checkpointFixture(t)
-	linked := filepath.Join(t.TempDir(), "unreviewed")
-	require.NoError(t, repo.run("worktree", "add", "-b", "unreviewed", linked))
-	require.NoError(t, os.WriteFile(filepath.Join(linked, "README.md"), []byte("unreviewed edit"), 0600))
-	for _, tc := range []struct {
-		source, branch string
-		local          bool
-	}{{repo.Path, "take-local", true}, {linked, "take-unreviewed", false}} {
-		m := New(git.NewWithContext(t.Context(), tc.source), &models.Config{})
-		dst := filepath.Join(t.TempDir(), tc.branch)
-		_, err := m.Create(t.Context(), CreateOptions{Branch: tc.branch, Path: dst, NewBranch: true, Takes: []string{".:README.md"}})
-		require.NoError(t, err)
-		local, reason := SourceLocal(t.Context(), dst)
-		require.Equal(t, tc.local, local, reason)
-	}
-}
-
 func TestCheckpointDropInterleavedWithOpen(t *testing.T) {
 	repo, dir := checkpointFixture(t)
 	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "snapshot", func(string) (bool, string, error) { return true, "", nil })
@@ -608,9 +600,9 @@ func TestCheckpointDropInterleavedWithOpen(t *testing.T) {
 func TestCheckpointOriginRecordsCannotBeTransferred(t *testing.T) {
 	repo, dir := checkpointFixture(t)
 	local := func(string) (bool, string, error) { return true, "", nil }
-	first, err := SaveCheckpoint(t.Context(), repo.Path, dir, "first", local)
+	first, err := SaveCheckpoint(t.Context(), repo.Path, dir, "same", local)
 	require.NoError(t, err)
-	second, err := SaveCheckpoint(t.Context(), repo.Path, dir, "second", local)
+	second, err := SaveCheckpoint(t.Context(), repo.Path, dir, "same", local)
 	require.NoError(t, err)
 	proof, err := os.ReadFile(filepath.Join(dir, first.ID+".origin"))
 	require.NoError(t, err)
@@ -633,8 +625,10 @@ func TestCheckpointSweepsOnlyOldOrphanRecords(t *testing.T) {
 	old, recent := filepath.Join(dir, "old.origin"), filepath.Join(dir, "recent.origin")
 	require.NoError(t, os.WriteFile(old, []byte("old"), 0600))
 	require.NoError(t, os.WriteFile(recent, []byte("new"), 0600))
-	when := time.Now().Add(-2 * time.Minute)
+	when := time.Unix(1, 0)
 	require.NoError(t, os.Chtimes(old, when, when))
+	future := time.Now().Add(24 * time.Hour)
+	require.NoError(t, os.Chtimes(recent, future, future))
 	_, err := SaveCheckpoint(t.Context(), repo.Path, dir, "snapshot", nil)
 	require.NoError(t, err)
 	require.NoFileExists(t, old)
@@ -654,12 +648,9 @@ func TestCheckpointVerifyCRLF(t *testing.T) {
 	require.NoError(t, err)
 	dst := filepath.Join(t.TempDir(), "fork")
 	require.NoError(t, repo.run("worktree", "add", "-b", "crlf-fork", dst))
-	if err := item.Apply(t.Context(), dst); err != nil {
-		return
-	}
-	if err := item.Verify(t.Context(), dst, expected); err == nil {
-		got, err := os.ReadFile(filepath.Join(dst, "README.md"))
-		require.NoError(t, err)
-		require.Equal(t, saved, got)
-	}
+	require.NoError(t, item.Apply(t.Context(), dst))
+	require.NoError(t, item.Verify(t.Context(), dst, expected))
+	got, err := os.ReadFile(filepath.Join(dst, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, saved, got)
 }

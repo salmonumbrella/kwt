@@ -580,3 +580,21 @@ func TestTakeInputChangesDuringMaterialization(t *testing.T) {
 	require.NoDirExists(t, dst)
 	require.Error(t, r.run("show-ref", "--verify", "refs/heads/take"))
 }
+
+func TestTakeMarksOnlyLocalSources(t *testing.T) {
+	repo, _ := checkpointFixture(t)
+	linked := filepath.Join(t.TempDir(), "unreviewed")
+	require.NoError(t, repo.run("worktree", "add", "-b", "unreviewed", linked))
+	require.NoError(t, os.WriteFile(filepath.Join(linked, "README.md"), []byte("unreviewed edit"), 0600))
+	for _, tc := range []struct {
+		source, branch string
+		local          bool
+	}{{repo.Path, "take-local", true}, {linked, "take-unreviewed", false}} {
+		m := New(git.NewWithContext(t.Context(), tc.source), &models.Config{})
+		dst := filepath.Join(t.TempDir(), tc.branch)
+		_, err := m.Create(t.Context(), CreateOptions{Branch: tc.branch, Path: dst, NewBranch: true, Takes: []string{".:README.md"}})
+		require.NoError(t, err)
+		local, reason := SourceLocal(t.Context(), dst)
+		require.Equal(t, tc.local, local, reason)
+	}
+}
