@@ -37,10 +37,10 @@ type bareContainerGit interface {
 	GetBareContainerPath() (string, error)
 }
 
-// Manager handles worktree operations.
 // ErrRegistryOwnershipChanged means cleanup must preserve the acquired worktree.
 var ErrRegistryOwnershipChanged = errors.New("registry ownership changed")
 
+// Manager handles worktree operations.
 type Manager struct {
 	git                   GitInterface
 	config                *models.Config

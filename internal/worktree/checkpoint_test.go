@@ -55,11 +55,12 @@ func TestCheckpointRejectsDrift(t *testing.T) {
 				}
 			})
 			require.Error(t, err)
-			if change == "cancel" {
+			switch change {
+			case "cancel":
 				require.ErrorIs(t, err, context.Canceled)
-			} else if change == "verify" {
+			case "verify":
 				require.ErrorIs(t, err, os.ErrPermission)
-			} else {
+			default:
 				require.ErrorContains(t, err, "checkout changed during save; nothing saved")
 			}
 			files, err := os.ReadDir(dir)
@@ -366,16 +367,16 @@ func TestCheckpointVerifyRejectsStagedEdits(t *testing.T) {
 	repo, dir := checkpointFixture(t)
 	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "draft", nil)
 	require.NoError(t, err)
-	expected, err := item.Handoff.CheckFork(t.Context(), repo.Path)
+	expected, err := item.CheckFork(t.Context(), repo.Path)
 	require.NoError(t, err)
 	target := filepath.Join(t.TempDir(), "target")
 	require.NoError(t, repo.run("worktree", "add", "-b", "verify-target", target))
-	require.NoError(t, item.Handoff.Apply(t.Context(), target))
-	require.NoError(t, item.Handoff.Verify(t.Context(), target, expected))
+	require.NoError(t, item.Apply(t.Context(), target))
+	require.NoError(t, item.Verify(t.Context(), target, expected))
 	g := git.NewOffline(t.Context(), target, nil)
 	_, err = g.RunCommand("add", "README.md")
 	require.NoError(t, err)
-	require.Error(t, item.Handoff.Verify(t.Context(), target, expected))
+	require.Error(t, item.Verify(t.Context(), target, expected))
 }
 
 func TestCheckpointCopiesDoNotOverwrite(t *testing.T) {
@@ -470,16 +471,16 @@ func TestCheckpointVerifyIntentToAddAndHiddenEntries(t *testing.T) {
 	require.NoError(t, repo.run("add", "new"))
 	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "draft", nil)
 	require.NoError(t, err)
-	expected, err := item.Handoff.CheckFork(t.Context(), repo.Path)
+	expected, err := item.CheckFork(t.Context(), repo.Path)
 	require.NoError(t, err)
 	dst := filepath.Join(t.TempDir(), "fork")
 	require.NoError(t, repo.run("worktree", "add", "-b", "newfile", dst))
-	require.NoError(t, item.Handoff.Apply(t.Context(), dst))
-	require.NoError(t, item.Handoff.Verify(t.Context(), dst, expected))
+	require.NoError(t, item.Apply(t.Context(), dst))
+	require.NoError(t, item.Verify(t.Context(), dst, expected))
 	g := git.NewOffline(t.Context(), dst, nil)
 	_, err = g.RunCommand("update-index", "--assume-unchanged", "README.md")
 	require.NoError(t, err)
-	require.ErrorContains(t, item.Handoff.Verify(t.Context(), dst, expected), "hidden")
+	require.ErrorContains(t, item.Verify(t.Context(), dst, expected), "hidden")
 }
 
 func TestCheckpointConcurrentOriginKeys(t *testing.T) {
@@ -569,13 +570,13 @@ func TestCheckpointVerifyAddedFileSHA256(t *testing.T) {
 	require.NoError(t, err)
 	item, err := SaveCheckpoint(t.Context(), root, t.TempDir(), "sha256", nil)
 	require.NoError(t, err)
-	expected, err := item.Handoff.CheckFork(t.Context(), root)
+	expected, err := item.CheckFork(t.Context(), root)
 	require.NoError(t, err)
 	dst := filepath.Join(t.TempDir(), "fork")
 	_, err = g.RunCommand("worktree", "add", "-b", "fork", dst)
 	require.NoError(t, err)
-	require.NoError(t, item.Handoff.Apply(t.Context(), dst))
-	require.NoError(t, item.Handoff.Verify(t.Context(), dst, expected))
+	require.NoError(t, item.Apply(t.Context(), dst))
+	require.NoError(t, item.Verify(t.Context(), dst, expected))
 }
 
 func TestCheckpointTakeMarksOnlyLocalSources(t *testing.T) {
@@ -649,14 +650,14 @@ func TestCheckpointVerifyCRLF(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "README.md"), saved, 0600))
 	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "crlf", nil)
 	require.NoError(t, err)
-	expected, err := item.Handoff.CheckFork(t.Context(), repo.Path)
+	expected, err := item.CheckFork(t.Context(), repo.Path)
 	require.NoError(t, err)
 	dst := filepath.Join(t.TempDir(), "fork")
 	require.NoError(t, repo.run("worktree", "add", "-b", "crlf-fork", dst))
-	if err := item.Handoff.Apply(t.Context(), dst); err != nil {
+	if err := item.Apply(t.Context(), dst); err != nil {
 		return
 	}
-	if err := item.Handoff.Verify(t.Context(), dst, expected); err == nil {
+	if err := item.Verify(t.Context(), dst, expected); err == nil {
 		got, err := os.ReadFile(filepath.Join(dst, "README.md"))
 		require.NoError(t, err)
 		require.Equal(t, saved, got)

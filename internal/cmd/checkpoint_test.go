@@ -277,7 +277,7 @@ func TestCheckpointForkPreservesCapturedEdits(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
 	item, err := worktree.SaveCheckpoint(t.Context(), source, dir, "snapshot", nil)
 	require.NoError(t, err)
-	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	expected, err := item.CheckFork(t.Context(), source)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("later\n"), 0644))
 	require.NoError(t, worktree.DropCheckpoint(dir, item.ID))
@@ -314,6 +314,42 @@ func TestCheckpointForkCLI(t *testing.T) {
 	require.Empty(t, runTUITestGitOutput(t, dst, "diff", "--cached", "--name-only"))
 }
 
+func TestCheckpointForkCLIReportsOmittedUntrackedFiles(t *testing.T) {
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, _ := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "README.md"), []byte("captured\n"), 0644))
+	for _, name := range []string{"new-one", "new-two"} {
+		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte("untracked\n"), 0644))
+	}
+	out, diag, err := runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "save", "--label", "repro")
+	require.NoError(t, err, "%s %s", out, diag)
+	var saved struct {
+		ID        string
+		Untracked int `json:"untracked"`
+	}
+	require.NoError(t, json.Unmarshal(out, &saved))
+	require.Equal(t, 2, saved.Untracked)
+	dst := filepath.Join(t.TempDir(), "fork")
+	out, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "--checkpoint", saved.ID, "--no-launch", "fork-omitted", dst)
+	require.NoError(t, err, "%s %s", out, diag)
+	data, err := os.ReadFile(filepath.Join(dst, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "captured\n", string(data))
+	require.Empty(t, runTUITestGitOutput(t, dst, "diff", "--cached", "--name-only"))
+	for _, name := range []string{"new-one", "new-two"} {
+		require.FileExists(t, filepath.Join(root, name))
+		require.NoFileExists(t, filepath.Join(dst, name))
+	}
+	if !strings.Contains(string(out), "Restored unstaged tracked edits") {
+		t.Errorf("fork output does not identify restored edits as tracked: %s", out)
+	}
+	if !strings.Contains(string(out), "2 untracked file(s) were not saved") {
+		t.Errorf("fork output does not report omitted untracked files: %s", out)
+	}
+}
+
 func TestCheckpointForkKeepsEditsWhenSetupFails(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires sh")
@@ -323,7 +359,7 @@ func TestCheckpointForkKeepsEditsWhenSetupFails(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
 	item, err := worktree.SaveCheckpoint(t.Context(), source, dir, "snapshot", nil)
 	require.NoError(t, err)
-	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	expected, err := item.CheckFork(t.Context(), source)
 	require.NoError(t, err)
 	dst := filepath.Join(t.TempDir(), "fork")
 	cfg := &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", SetupCommands: []string{"echo fixture > SETUP; exit 1"}}}}
@@ -348,7 +384,7 @@ func TestCheckpointForkCopyConflictAndUnreviewedSetup(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
 	item, err := worktree.SaveCheckpoint(t.Context(), source, dir, "snapshot", nil)
 	require.NoError(t, err)
-	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	expected, err := item.CheckFork(t.Context(), source)
 	require.NoError(t, err)
 	cfg := &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"README.md"}, SetupUnreviewedCheckouts: true, SetupCommands: []string{"touch SETUP"}}}}
 	manager := worktree.New(git.NewWithContext(t.Context(), source), cfg)
@@ -382,7 +418,7 @@ func TestCheckpointForkConcurrentBranches(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
 	item, err := worktree.SaveCheckpoint(t.Context(), source, dir, "snapshot", nil)
 	require.NoError(t, err)
-	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	expected, err := item.CheckFork(t.Context(), source)
 	require.NoError(t, err)
 	cfg := &models.Config{}
 	root := t.TempDir()
@@ -436,7 +472,7 @@ func TestCheckpointTrustedForkOverlappingCopies(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, ".env"), []byte("fixture config"), 0600))
 	item, err := worktree.SaveCheckpoint(t.Context(), source, t.TempDir(), "snapshot", nil)
 	require.NoError(t, err)
-	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	expected, err := item.CheckFork(t.Context(), source)
 	require.NoError(t, err)
 	cfg := &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{".env", ".env*"}}}}
 	manager := worktree.New(git.NewWithContext(t.Context(), source), cfg)
@@ -453,7 +489,7 @@ func TestCheckpointTrustedConcurrentForks(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
 	item, err := worktree.SaveCheckpoint(t.Context(), source, t.TempDir(), "snapshot", nil)
 	require.NoError(t, err)
-	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	expected, err := item.CheckFork(t.Context(), source)
 	require.NoError(t, err)
 	root := t.TempDir()
 	var wg sync.WaitGroup
@@ -484,7 +520,7 @@ func TestCheckpointForkPreservesExistingDestinationAndCanceledFork(t *testing.T)
 	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
 	item, err := worktree.SaveCheckpoint(t.Context(), source, t.TempDir(), "snapshot", nil)
 	require.NoError(t, err)
-	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	expected, err := item.CheckFork(t.Context(), source)
 	require.NoError(t, err)
 	manager := worktree.New(git.NewWithContext(t.Context(), source), &models.Config{})
 	dst := t.TempDir()
@@ -525,7 +561,7 @@ func TestCheckpointRollbackReportsUnreviewedRegistry(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
 	item, err := worktree.SaveCheckpoint(t.Context(), source, dir, "snapshot", nil)
 	require.NoError(t, err)
-	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	expected, err := item.CheckFork(t.Context(), source)
 	require.NoError(t, err)
 	manager := worktree.New(git.NewWithContext(t.Context(), source), &models.Config{})
 	result, err := forkCheckpoint(t.Context(), manager, source, "registry-fork", filepath.Join(t.TempDir(), "fork"), item.Handoff, false, expected)
@@ -610,7 +646,7 @@ func TestCheckpointSetupRejectsChangedSavedDelta(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
 	item, err := worktree.SaveCheckpoint(t.Context(), source, t.TempDir(), "snapshot", nil)
 	require.NoError(t, err)
-	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	expected, err := item.CheckFork(t.Context(), source)
 	require.NoError(t, err)
 	cfg := &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", SetupCommands: []string{"printf 'setup changed\\n' > README.md"}}}}
 	manager := worktree.New(git.NewWithContext(t.Context(), source), cfg)
@@ -634,7 +670,7 @@ func TestCheckpointForkAfterSourceAttributesChange(t *testing.T) {
 	item, err := worktree.SaveCheckpoint(t.Context(), source, t.TempDir(), "snapshot", nil)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(source, ".gitattributes"), []byte("*.txt -diff\n"), 0644))
-	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	expected, err := item.CheckFork(t.Context(), source)
 	require.NoError(t, err)
 	manager := worktree.New(git.NewWithContext(t.Context(), source), &models.Config{})
 	dst := filepath.Join(t.TempDir(), "fork")

@@ -205,7 +205,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			if err != nil {
 				return err
 			}
-			expected, err = checkpoint.Handoff.CheckFork(commandContext, mainPath)
+			expected, err = checkpoint.CheckFork(commandContext, mainPath)
 			if err != nil {
 				return err
 			}
@@ -398,14 +398,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 				}
 			}
 
-			printAddResult(os.Stdout, branch, expiresAt)
-			if unreviewedSource {
-				if checkpoint != nil {
-					_, _ = fmt.Fprintf(os.Stdout, "Checkpoint %s is unreviewed (%s). Inspect this worktree, then run kwt open.\n", addCheckpoint, checkpointReason)
-				} else {
-					_, _ = fmt.Fprintln(os.Stdout, existingBranchReviewMessage())
-				}
-			}
+			printAddOutcome(os.Stdout, branch, expiresAt, checkpoint, checkpointReason, unreviewedSource)
 			publishFleetBestEffortForCommand(cmd, ctx.Config)
 			if launch {
 				projects := []models.Project(nil)
@@ -528,6 +521,26 @@ func printAddResult(w io.Writer, branch string, expiresAt *time.Time) {
 	_, _ = fmt.Fprintf(w, "Created worktree for branch '%s'\n", branch)
 	if expiresAt != nil {
 		_, _ = fmt.Fprintf(w, "Worktree expires at %s\n", expiresAt.Format(time.RFC3339))
+	}
+}
+
+// printAddOutcome reports a successful add, including what a checkpoint fork
+// restored and omitted, and why an unreviewed checkout needs inspection.
+func printAddOutcome(w io.Writer, branch string, expiresAt *time.Time, cp *worktree.Checkpoint, reason string, unreviewed bool) {
+	printAddResult(w, branch, expiresAt)
+	if cp != nil {
+		_, _ = fmt.Fprintf(w, "Restored unstaged tracked edits from checkpoint %s.", cp.ID)
+		if cp.Untracked > 0 {
+			_, _ = fmt.Fprintf(w, " %d untracked file(s) were not saved.", cp.Untracked)
+		}
+		_, _ = fmt.Fprintln(w)
+	}
+	switch {
+	case !unreviewed:
+	case cp != nil:
+		_, _ = fmt.Fprintf(w, "Checkpoint %s is unreviewed (%s). Inspect this worktree, then run kwt open.\n", cp.ID, reason)
+	default:
+		_, _ = fmt.Fprintln(w, existingBranchReviewMessage())
 	}
 }
 
