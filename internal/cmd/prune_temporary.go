@@ -107,7 +107,7 @@ func temporaryDoctorFindings(ctx context.Context, cfg *models.Config) (map[strin
 			continue
 		}
 		o := temporaryOutcome(d)
-		findings[d.Lease.CommonDir] = append(findings[d.Lease.CommonDir], maintenance.Finding{Code: maintenance.InterruptedTemporaryCheckout, Severity: maintenance.SeverityWarning, Path: o.Path, Message: fmt.Sprintf("%s: %s", d.Lease.State, d.Message), Remediation: "Preview recovery with kwt prune --temporary --dry-run.", Evidence: map[string]string{"run_id": d.Lease.RunID, "state": d.Lease.State, "reason": d.Reason}})
+		findings[d.Lease.CommonDir] = append(findings[d.Lease.CommonDir], maintenance.Finding{Code: maintenance.InterruptedTemporaryRun, Severity: maintenance.SeverityWarning, Path: o.Path, Message: fmt.Sprintf("%s: %s", d.Lease.State, d.Message), Remediation: "Preview recovery with kwt prune --temporary --dry-run.", Evidence: map[string]string{"run_id": d.Lease.RunID, "state": d.Lease.State, "reason": d.Reason}})
 	}
 	return findings, nil
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	appworktree "go.kenn.io/kwt/internal/worktree"
 )
 
 func TestExecTempSignal(t *testing.T) {
@@ -168,6 +169,15 @@ func TestExecTempInterruptedRecovery(t *testing.T) {
 	require.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, 10*time.Second, 10*time.Millisecond)
 	path, err := os.ReadFile(ready)
 	require.NoError(t, err)
+	leaseDir := filepath.Join(home, "temporary-runs")
+	require.Eventually(t, func() bool {
+		entries, err := os.ReadDir(leaseDir)
+		if err != nil || len(entries) == 0 {
+			return false
+		}
+		l, err := appworktree.ReadTemporaryLease(filepath.Join(leaseDir, entries[0].Name()))
+		return err == nil && l.ChildPID != 0
+	}, 10*time.Second, 10*time.Millisecond)
 	require.NoError(t, c.Process.Kill())
 	_ = c.Wait()
 	invoke := func(args ...string) (string, error) {
@@ -181,7 +191,7 @@ func TestExecTempInterruptedRecovery(t *testing.T) {
 	require.Contains(t, out, "worktree_in_use")
 	require.Contains(t, out, string(path))
 	out, _ = invoke("doctor", "--json")
-	require.Contains(t, out, "interrupted_temporary_checkout")
+	require.Contains(t, out, "interrupted_temporary_run")
 	out, err = invoke("doctor", "--quiet")
 	require.Error(t, err)
 	require.Empty(t, out)

@@ -21,7 +21,7 @@ func TestExecTempDiscardPreservesChangedCheckout(t *testing.T) {
 			t.Setenv("TMPDIR", t.TempDir())
 			t.Setenv("TMP", os.Getenv("TMPDIR"))
 			t.Setenv("TEMP", os.Getenv("TMPDIR"))
-			checkout, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD")
+			checkout, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD", false)
 			require.NoError(t, err)
 			path := checkout.Path()
 			local := &TestRepository{Path: path, t: t}
@@ -88,7 +88,7 @@ func TestExecTempLeaseHomeFailureLeavesNoCheckout(t *testing.T) {
 	invalidHome := filepath.Join(t.TempDir(), "not-a-directory")
 	require.NoError(t, os.WriteFile(invalidHome, []byte("fixture"), 0600))
 	t.Setenv("KWT_HOME", invalidHome)
-	_, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD")
+	_, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD", false)
 	require.Error(t, err)
 	entries, err := os.ReadDir(tmp)
 	require.NoError(t, err)

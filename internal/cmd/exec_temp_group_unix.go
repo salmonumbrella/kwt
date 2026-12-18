@@ -2,14 +2,8 @@
 
 package cmd
 
-import (
-	"os"
-	"syscall"
-)
+import "syscall"
 
 func temporaryRunnerGroup() int {
-	if group := syscall.Getpgrp(); group == os.Getpid() {
-		return group
-	}
-	return 0
+	return syscall.Getpgrp()
 }

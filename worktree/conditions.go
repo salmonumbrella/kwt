@@ -41,6 +41,6 @@ func (e *ConditionError) Error() string {
 type RemovalConditions struct {
 	ExpectedGitDir, Generation, Head, RepositoryIdentity string
 	Branch, UpstreamRepository, UpstreamBranch           string
-	RequireClean, IncludeIgnored                         bool
+	RequireClean, IncludeIgnored, RequireDetached        bool
 	MatchRepositoryIdentity                              func(remoteURL, expected string) bool
 }

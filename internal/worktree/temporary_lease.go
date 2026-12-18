@@ -22,7 +22,6 @@ const TemporaryIdentityFile = "kwt-generation"
 type TemporaryLease struct {
 	Version        int                    `json:"version"`
 	RunID          string                 `json:"run_id"`
-	Generation     string                 `json:"generation"`
 	State          string                 `json:"state"`
 	Retained       bool                   `json:"retained,omitempty"`
 	CommonDir      string                 `json:"common_dir"`
@@ -46,7 +45,7 @@ func TemporaryLeaseDir() (string, error) {
 }
 
 func (l TemporaryLease) Validate() error {
-	if l.Version != 1 || shared.ValidateWorktreeGeneration(l.RunID) != nil || l.Generation != l.RunID || !filepath.IsAbs(l.CommonDir) || !filepath.IsAbs(l.Path) || filepath.Base(l.Path) != "checkout" || !strings.HasPrefix(filepath.Base(filepath.Dir(l.Path)), "kwt-exec-") || l.Head == "" || l.RunnerPID <= 0 || l.RunnerIdentity == "" {
+	if l.Version != 1 || shared.ValidateWorktreeGeneration(l.RunID) != nil || !filepath.IsAbs(l.CommonDir) || !filepath.IsAbs(l.Path) || filepath.Base(l.Path) != "checkout" || !strings.HasPrefix(filepath.Base(filepath.Dir(l.Path)), "kwt-exec-") || l.Head == "" || l.RunnerPID <= 0 || l.RunnerIdentity == "" {
 		return errors.New("invalid temporary run lease")
 	}
 	switch l.State {
@@ -102,5 +101,5 @@ func NewTemporaryLease(ctx context.Context, common, path, head string) (Temporar
 		return TemporaryLease{}, errors.New("runner identity is unavailable")
 	}
 	s := hex.EncodeToString(id[:])
-	return TemporaryLease{Version: 1, RunID: s, Generation: s, State: "creating", CommonDir: common, Path: path, Head: head, StartedAt: time.Now().UTC(), RunnerPID: int32(os.Getpid()), RunnerIdentity: identity}, nil
+	return TemporaryLease{Version: 1, RunID: s, State: "creating", CommonDir: common, Path: path, Head: head, StartedAt: time.Now().UTC(), RunnerPID: int32(os.Getpid()), RunnerIdentity: identity}, nil
 }

@@ -17,6 +17,33 @@ import (
 	"go.kenn.io/kwt/worktree"
 )
 
+func TestRequireDetachedRejectsAttachedCheckout(t *testing.T) {
+	t.Parallel()
+	root := resolvedTempDir(t)
+	require.NoError(t, os.CopyFS(root, os.DirFS(ensureFixtureTemplate(t))))
+	path := filepath.Join(resolvedTempDir(t), "detached")
+	head := git(t, root, "rev-parse", "HEAD")
+	git(t, root, "worktree", "add", "--detach", path, head)
+	repo := open(t, root, kwtPolicy())
+	generation, err := repo.EnsureIdentity(t.Context(), path, worktree.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+	req := worktree.RemovalRequest{
+		Path: path, Authority: worktree.MatchingIdentity,
+		Identity:   worktree.IdentityPolicy{FileName: "kwt-generation", Value: generation},
+		Conditions: &worktree.RemovalConditions{Head: head, RequireClean: true, RequireDetached: true},
+	}
+	req.Claim = func(_ context.Context, _ func() error, removeWorktree func() (worktree.RemovalResult, error)) (bool, error) {
+		git(t, path, "switch", "-c", "saved")
+		_, err := removeWorktree()
+		return false, err
+	}
+	_, err = repo.Remove(t.Context(), req)
+	var cond *worktree.ConditionError
+	require.ErrorAs(t, err, &cond)
+	require.Equal(t, worktree.ReasonBranchChanged, cond.Reason)
+	require.DirExists(t, path)
+}
+
 func removalFixture(t *testing.T) (string, *worktree.Repository, worktree.RemovalRequest) {
 	t.Helper()
 	root, path := fixture(t)

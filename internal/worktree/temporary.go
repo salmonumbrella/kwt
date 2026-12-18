@@ -30,7 +30,7 @@ type TemporaryCheckout struct {
 func (c *TemporaryCheckout) Path() string { return c.result.Path }
 
 // CreateTemporary acquires a detached checkout without project setup or a session.
-func CreateTemporary(ctx context.Context, g *git.Git, revision string) (*TemporaryCheckout, error) {
+func CreateTemporary(ctx context.Context, g *git.Git, revision string, keep bool) (*TemporaryCheckout, error) {
 	oid, err := g.RunWithContext(ctx, "rev-parse", "--verify", revision+"^{commit}")
 	if err != nil {
 		return nil, err
@@ -64,12 +64,15 @@ func CreateTemporary(ctx context.Context, g *git.Git, revision string) (*Tempora
 	if err != nil {
 		return nil, errors.Join(err, os.Remove(physical))
 	}
+	if keep {
+		lease.Retained = true
+	}
 	if err := lease.Write(leaseDir); err != nil {
 		return nil, errors.Join(err, os.Remove(physical))
 	}
 	c := &TemporaryCheckout{repo: repo, oid: strings.TrimSpace(oid), parent: physical, lease: lease, leaseDir: leaseDir}
 	c.result, err = repo.Create(ctx, shared.CreateRequest{
-		Identity: shared.IdentityPolicy{FileName: TemporaryIdentityFile, Value: lease.Generation},
+		Identity: shared.IdentityPolicy{FileName: TemporaryIdentityFile, Value: lease.RunID},
 		Git: managed.CreateWorktreeOptions{
 			Path: filepath.Join(physical, "checkout"), Mode: managed.CheckoutDetached, BaseRef: c.oid, Checkout: managed.CheckoutIsolated,
 		},

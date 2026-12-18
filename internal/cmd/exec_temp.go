@@ -34,7 +34,7 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 	}
 	created := make(chan acquisition, 1)
 	go func() {
-		checkout, err := worktree.CreateTemporary(acquire, git.NewForInventory(acquire, "", protected), args.rev)
+		checkout, err := worktree.CreateTemporary(acquire, git.NewForInventory(acquire, "", protected), args.rev, args.keep)
 		created <- acquisition{checkout, err}
 	}()
 	var result acquisition
@@ -71,9 +71,6 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 	}()
 
 	if args.keep {
-		if err := checkout.MarkRetained(); err != nil {
-			return fmt.Errorf("record retained temporary checkout: %w", err)
-		}
 		retained = true
 	}
 	if interrupted != nil {
