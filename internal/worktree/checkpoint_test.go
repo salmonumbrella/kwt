@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/git"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 func checkpointFixture(t *testing.T) (*TestRepository, string) {
@@ -303,4 +304,24 @@ func TestCheckpointRejectsNestedAndEmptyIDs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCheckpointSourceLocalRequiresStructuralPrimaryOrMarker(t *testing.T) {
+	repo, _ := checkpointFixture(t)
+	local, reason := SourceLocal(t.Context(), repo.Path)
+	require.True(t, local, reason)
+	linked := filepath.Join(t.TempDir(), "linked")
+	require.NoError(t, repo.run("worktree", "add", "-b", "external", linked))
+	local, reason = SourceLocal(t.Context(), linked)
+	require.False(t, local)
+	require.NotEmpty(t, reason)
+	g := git.NewOffline(t.Context(), repo.Path, nil)
+	worktrees, err := g.WorktreeRepository(t.Context(), nil)
+	require.NoError(t, err)
+	generation, err := worktrees.EnsureIdentity(t.Context(), linked, shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+	require.NoError(t, markLocalOrigin(t.Context(), worktrees, linked, generation))
+	local, reason = SourceLocal(t.Context(), linked)
+	require.True(t, local, reason)
+	require.False(t, LocalOrigin(t.Context(), worktrees, linked, strings.Repeat("a", 32)))
 }
