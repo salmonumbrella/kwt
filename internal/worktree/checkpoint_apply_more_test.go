@@ -31,7 +31,8 @@ func applyFixture(t *testing.T) (*TestRepository, *Checkpoint) {
 	repo, dir := checkpointFixture(t)
 	f := filepath.Join(repo.Path, "README.md")
 	require.NoError(t, os.WriteFile(f, []byte("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n"), 0600))
-	require.NoError(t, repo.run("add", "README.md"))
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "pkg.lock"), []byte("v1\n"), 0600))
+	require.NoError(t, repo.run("add", "README.md", "pkg.lock"))
 	require.NoError(t, repo.run("commit", "-m", "base"))
 	require.NoError(t, os.WriteFile(f, []byte("ONE\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n"), 0600))
 	saved, err := SaveCheckpoint(t.Context(), repo.Path, dir, "edit", nil)
@@ -387,6 +388,8 @@ func TestCheckpointApplyAttributePolicies(t *testing.T) {
 		{"macro", "[attr]custom merge=union\nREADME.md custom\n", "info", "unsupported_merge_attributes"},
 		{"untouched", "other merge=union\n", "info", ""},
 		{"named", "README.md merge=ours\n", "target", "unsupported_merge_attributes"},
+		{"target-only driver", "*.lock merge=ours\n", "modify", ""},
+		{"target rename into driver", "*.lock merge=ours\n", "rename", "unsupported_merge_attributes"},
 		{"set", "README.md merge\n", "target", ""},
 		{"unset", "README.md -merge\n", "target", ""},
 		{"text", "README.md merge=text\n", "target", ""},
@@ -395,11 +398,21 @@ func TestCheckpointApplyAttributePolicies(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, cp := applyFixture(t)
+			want := "README.md"
 			switch tc.source {
-			case "target":
+			case "target", "modify", "rename":
 				require.NoError(t, os.WriteFile(filepath.Join(repo.Path, ".gitattributes"), []byte(tc.attrs), 0600))
 				require.NoError(t, repo.run("add", ".gitattributes"))
 				require.NoError(t, repo.run("commit", "-m", "attributes"))
+				switch tc.source {
+				case "modify":
+					require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "pkg.lock"), []byte("v2\n"), 0600))
+					require.NoError(t, repo.run("commit", "-am", "bump lock"))
+				case "rename":
+					want = "moved.lock"
+					require.NoError(t, repo.run("mv", "README.md", want))
+					require.NoError(t, repo.run("commit", "-m", "rename"))
+				}
 			case "info":
 				require.NoError(t, os.WriteFile(filepath.Join(repo.Path, ".git", "info", "attributes"), []byte(tc.attrs), 0600))
 			case "global":
@@ -412,7 +425,7 @@ func TestCheckpointApplyAttributePolicies(t *testing.T) {
 			if tc.reason != "" {
 				require.Equal(t, "unable", p.Status, p.Message)
 				require.Equal(t, tc.reason, p.Reason)
-				require.Contains(t, p.Message, "README.md")
+				require.Contains(t, p.Message, want)
 			} else {
 				require.NotEqual(t, "unable", p.Status, p.Message)
 			}

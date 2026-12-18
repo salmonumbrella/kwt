@@ -296,10 +296,13 @@ func (e *unsupportedAttributes) Error() string {
 	return fmt.Sprintf("unsupported merge attributes for %q", e.path)
 }
 
+// A merge driver runs only where both sides changed a path, so the target side
+// contributes only added paths (which cover rename destinations) and the
+// checkpoint side contributes every changed path.
 func checkMergeAttributes(ctx context.Context, g *git.Git, env map[string]string, base, target, tree string) error {
 	names := map[string]bool{}
-	for _, other := range []string{target, tree} {
-		raw, err := handoffOutput(ctx, g, nil, env, "diff-tree", "-r", "-z", "--name-only", "--no-renames", base, other)
+	for _, side := range []struct{ rev, filter string }{{target, "--diff-filter=A"}, {tree, "--diff-filter=ACDMRTUXB"}} {
+		raw, err := handoffOutput(ctx, g, nil, env, "diff-tree", "-r", "-z", "--name-only", "--no-renames", side.filter, base, side.rev)
 		if err != nil {
 			return err
 		}

@@ -724,8 +724,9 @@ Creation also reports `changed_paths`; text output says when there are no edits
 to apply.
 
 The preview uses `git merge-tree` and the target commit's attributes. It
-refuses changed paths whose effective merge attributes differ because of user
-attribute files, and named drivers other than Git's built-ins. It refuses any
+refuses paths the checkpoint changed or the target added whose effective merge
+attributes differ because of user attribute files, and named drivers other than
+Git's built-ins. It refuses any
 `merge.<name>.*` or `merge.renormalize` configuration. It carries
 `merge.default`, `merge.renames`, `diff.renames`, `merge.directoryRenames`,
 `merge.renameLimit`, `diff.renameLimit`, `merge.conflictStyle`, and
