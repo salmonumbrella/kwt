@@ -23,6 +23,7 @@ func TestTemporaryRecoveryLiveGroupOutsideCheckout(t *testing.T) {
 	require.NoError(t, l.Write(filepath.Dir(file)))
 	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
+	require.Contains(t, got.Message, "process group")
 	require.DirExists(t, l.Path)
 	require.FileExists(t, file)
 }
@@ -63,19 +64,6 @@ func TestTemporaryRecoveryMissingCheckoutLiveGroup(t *testing.T) {
 		require.Contains(t, got.Message, "process group")
 		require.FileExists(t, file)
 	}
-}
-
-func TestTemporaryRecoveryDeadChildLiveGroupBlocks(t *testing.T) {
-	file, l, _ := temporaryRecoveryFixture(t)
-	l.State = "running"
-	l.RunnerPGID = syscall.Getpgrp()
-	require.NotZero(t, l.ChildPID)
-	require.NoError(t, l.Write(filepath.Dir(file)))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
-	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
-	require.Contains(t, got.Message, "process group")
-	require.DirExists(t, l.Path)
-	require.FileExists(t, file)
 }
 
 func TestTemporaryRecoveryRechecksProcessesUnderClaim(t *testing.T) {

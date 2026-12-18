@@ -191,6 +191,9 @@ func (r *TemporaryReviewer) ReviewTemporaryRun(ctx context.Context, cfg *models.
 		return temporarySkip(d, "temporary_creation_incomplete", "temporary checkout creation was interrupted")
 	}
 	if !observed.Exists {
+		if observed.Locked {
+			return temporarySkip(d, "locked_worktree", "worktree registration is locked")
+		}
 		if err := temporaryOwnership(ctx, l); err != nil {
 			var te *temporaryError
 			if errors.As(err, &te) {

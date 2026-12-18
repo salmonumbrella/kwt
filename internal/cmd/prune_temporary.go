@@ -89,6 +89,9 @@ func runPruneTemporary(cmd *cobra.Command) error {
 	if err := renderPruneReport(cmd, report, pruneJSON); err != nil {
 		return err
 	}
+	if report.Summary.Removed > 0 {
+		publishFleetBestEffortForCommand(cmd, cfg)
+	}
 	if code := report.ExitCode(); code != 0 {
 		cmd.Root().SilenceUsage, cmd.Root().SilenceErrors = true, true
 		return &maintenanceCommandError{code: code, err: fmt.Errorf("%d prune candidate(s) require attention", report.Summary.Skipped)}

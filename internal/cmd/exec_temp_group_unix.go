@@ -5,5 +5,9 @@ package cmd
 import "syscall"
 
 func temporaryRunnerGroup() int {
-	return syscall.Getpgrp()
+	pgid := syscall.Getpgrp()
+	if pgid != syscall.Getpid() {
+		return 0
+	}
+	return pgid
 }

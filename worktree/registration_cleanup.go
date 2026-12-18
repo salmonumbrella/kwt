@@ -14,8 +14,8 @@ import (
 // Registration describes the exact recorded path without adopting a replacement
 // checkout. Symlink paths never authorize removal of their target or metadata.
 type Registration struct {
-	GitDir, Identity      string
-	Exists, Live, Symlink bool
+	GitDir, Identity              string
+	Exists, Live, Symlink, Locked bool
 }
 
 func (s *Scope) InspectRegistration(ctx context.Context, path string) (Registration, error) {
@@ -60,6 +60,11 @@ func (r *Repository) ObserveRegistration(ctx context.Context, path, identityFile
 		return state, nil
 	}
 	state.GitDir = matches[0]
+	if _, err := os.Lstat(filepath.Join(state.GitDir, "locked")); err == nil {
+		state.Locked = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return state, err
+	}
 	if identityFile != "" {
 		marker := filepath.Join(state.GitDir, identityFile)
 		info, err := os.Lstat(marker)
@@ -135,10 +140,8 @@ func (s *Scope) PruneRegistration(ctx context.Context, path string) (bool, error
 			return false, errors.New("cannot prune a registration its checkout still uses")
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(state.GitDir, "locked")); err == nil {
+	if state.Locked {
 		return false, &ConditionError{Reason: ReasonLocked, Path: path}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, err
 	}
 	if err := os.RemoveAll(state.GitDir); err != nil {
 		return false, fmt.Errorf("remove stale worktree registration: %w", err)

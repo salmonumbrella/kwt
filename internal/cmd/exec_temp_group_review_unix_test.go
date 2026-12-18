@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTemporaryRunnerGroupAlwaysReturnsGroup(t *testing.T) {
+func TestTemporaryRunnerGroupOnlyRecordsLeader(t *testing.T) {
 	if env := os.Getenv("KWT_TEST_GROUP_CHECK"); env != "" {
 		pgid := temporaryRunnerGroup()
 		os.Stdout.WriteString(strconv.Itoa(pgid))
@@ -24,7 +24,7 @@ func TestTemporaryRunnerGroupAlwaysReturnsGroup(t *testing.T) {
 			name = "leader"
 		}
 		t.Run(name, func(t *testing.T) {
-			child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTemporaryRunnerGroupAlwaysReturnsGroup$")
+			child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTemporaryRunnerGroupOnlyRecordsLeader$")
 			child.Env = append(os.Environ(), "KWT_TEST_GROUP_CHECK=1")
 			if leader {
 				child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -33,7 +33,11 @@ func TestTemporaryRunnerGroupAlwaysReturnsGroup(t *testing.T) {
 			require.NoError(t, err)
 			got, err := strconv.Atoi(string(out))
 			require.NoError(t, err)
-			require.NotZero(t, got, "temporaryRunnerGroup() must never return 0")
+			if leader {
+				require.Equal(t, child.Process.Pid, got)
+			} else {
+				require.Zero(t, got)
+			}
 		})
 	}
 }

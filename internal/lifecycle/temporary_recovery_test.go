@@ -96,6 +96,17 @@ func TestTemporaryRecoveryRefusals(t *testing.T) {
 	}
 }
 
+func TestTemporaryRecoveryMissingLockedCheckout(t *testing.T) {
+	file, lease, repo := temporaryRecoveryFixture(t)
+	runRemovalGit(t, repo, "worktree", "lock", lease.Path)
+	require.NoError(t, os.RemoveAll(lease.Path))
+	for _, remove := range []bool{false, true} {
+		got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, remove)
+		require.Equal(t, "locked_worktree", got.Reason, got.Message)
+		require.FileExists(t, file)
+	}
+}
+
 func TestTemporaryRecoveryMissingCheckoutRetry(t *testing.T) {
 	file, l, repo := temporaryRecoveryFixture(t)
 	require.NoError(t, os.RemoveAll(l.Path))
