@@ -50,9 +50,8 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 	if err != nil {
 		return errors.Join(interrupted, err)
 	}
-	retained := false
 	defer func() {
-		if retained {
+		if args.keep {
 			fmt.Fprintln(os.Stderr, "kept temporary checkout:", checkout.Path())
 			return
 		}
@@ -70,9 +69,6 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 		}
 	}()
 
-	if args.keep {
-		retained = true
-	}
 	if interrupted != nil {
 		return interrupted
 	}

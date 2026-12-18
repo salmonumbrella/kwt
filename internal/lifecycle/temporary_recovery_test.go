@@ -21,6 +21,10 @@ import (
 	shared "go.kenn.io/kwt/worktree"
 )
 
+func reviewTemporaryRun(ctx context.Context, cfg *models.Config, file string, remove bool) TemporaryDecision {
+	return (&TemporaryReviewer{}).ReviewTemporaryRun(ctx, cfg, file, remove)
+}
+
 func temporaryRecoveryFixture(t *testing.T) (string, appworktree.TemporaryLease, string) {
 	t.Helper()
 	repo, _ := removalRepository(t, "existing")
@@ -88,7 +92,7 @@ func TestTemporaryRecoveryRefusals(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, os.Remove(filepath.Join(state.GitDir, appworktree.TemporaryIdentityFile)))
 			}
-			got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+			got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 			require.Equal(t, tc.reason, got.Reason, got.Message)
 			require.DirExists(t, l.Path)
 			require.FileExists(t, file)
@@ -101,7 +105,7 @@ func TestTemporaryRecoveryMissingLockedCheckout(t *testing.T) {
 	runRemovalGit(t, repo, "worktree", "lock", lease.Path)
 	require.NoError(t, os.RemoveAll(lease.Path))
 	for _, remove := range []bool{false, true} {
-		got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, remove)
+		got := reviewTemporaryRun(t.Context(), &models.Config{}, file, remove)
 		require.Equal(t, "locked_worktree", got.Reason, got.Message)
 		require.FileExists(t, file)
 	}
@@ -112,7 +116,7 @@ func TestTemporaryRecoveryMissingCheckoutRetry(t *testing.T) {
 	require.NoError(t, os.RemoveAll(l.Path))
 	cfg := &models.Config{}
 	cfg.Workspace.CoreSocket = filepath.Join(t.TempDir(), "missing.sock")
-	got := ReviewTemporaryRun(t.Context(), cfg, file, true)
+	got := reviewTemporaryRun(t.Context(), cfg, file, true)
 	require.Equal(t, "protected_endpoint_inventory_incomplete", got.Reason, got.Message)
 	sharedRepo, err := git.NewWithContext(t.Context(), repo).WorktreeRepository(t.Context(), nil)
 	require.NoError(t, err)
@@ -120,7 +124,7 @@ func TestTemporaryRecoveryMissingCheckoutRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, state.GitDir)
 	require.FileExists(t, file)
-	got = ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	got = reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "removed", got.Reason, got.Message)
 	require.NoFileExists(t, file)
 	require.NoDirExists(t, filepath.Dir(l.Path))
@@ -131,7 +135,7 @@ func TestTemporaryRecoveryAbsentParentRetry(t *testing.T) {
 	require.NoError(t, os.RemoveAll(l.Path))
 	runRemovalGit(t, repo, "worktree", "prune")
 	require.NoError(t, os.Remove(filepath.Dir(l.Path)))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "removed", got.Reason, got.Message)
 	require.NoFileExists(t, file)
 }
@@ -146,7 +150,7 @@ func TestTemporaryRecoveryMissingCheckoutLiveCore(t *testing.T) {
 	cfg := &models.Config{}
 	cfg.Workspace.CoreSocket = fake.Socket()
 	for _, remove := range []bool{false, true} {
-		got := ReviewTemporaryRun(t.Context(), cfg, file, remove)
+		got := reviewTemporaryRun(t.Context(), cfg, file, remove)
 		require.Equal(t, "protected_session_live", got.Reason, got.Message)
 		sharedRepo, err := git.NewWithContext(t.Context(), repo).WorktreeRepository(t.Context(), nil)
 		require.NoError(t, err)
@@ -164,12 +168,12 @@ func TestTemporaryRecoveryNonemptyParentRetry(t *testing.T) {
 	runRemovalGit(t, repo, "worktree", "prune")
 	extra := filepath.Join(filepath.Dir(l.Path), "important")
 	require.NoError(t, os.WriteFile(extra, []byte("preserve"), 0600))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "cleanup_incomplete", got.Reason, got.Message)
 	require.FileExists(t, file)
 	require.FileExists(t, extra)
 	require.NoError(t, os.Remove(extra))
-	got = ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	got = reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "removed", got.Reason, got.Message)
 	require.NoFileExists(t, file)
 }
@@ -179,7 +183,7 @@ func TestTemporaryRecoveryProcessIdentity(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(l.Path, "unsaved"), []byte("keep"), 0600))
 	l.RunnerPID = int32(os.Getpid())
 	require.NoError(t, l.Write(filepath.Dir(file)))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, false)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, false)
 	require.Equal(t, "temporary_run_active", got.Reason, got.Message)
 	// Change only the creation component, preserving the identity's scope.
 	identity := string(l.RunnerIdentity)
@@ -193,7 +197,7 @@ func TestTemporaryRecoveryProcessIdentity(t *testing.T) {
 	require.NoError(t, err)
 	l.RunnerIdentity = daemon.ProcessIdentity(prefix + strconv.FormatUint(n+1, 10))
 	require.NoError(t, l.Write(filepath.Dir(file)))
-	got = ReviewTemporaryRun(t.Context(), &models.Config{}, file, false)
+	got = reviewTemporaryRun(t.Context(), &models.Config{}, file, false)
 	require.Equal(t, "dirty_worktree", got.Reason, got.Message)
 }
 
@@ -206,7 +210,7 @@ func TestTemporaryRecoveryPreviewPreservesArtifacts(t *testing.T) {
 	require.NoError(t, err)
 	registration, err := sharedRepo.ObserveRegistration(t.Context(), l.Path, appworktree.TemporaryIdentityFile)
 	require.NoError(t, err)
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, false)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, false)
 	require.Equal(t, "dirty_worktree", got.Reason, got.Message)
 	after, err := os.ReadFile(file)
 	require.NoError(t, err)
@@ -231,7 +235,7 @@ func TestTemporaryRecoveryBusyRepository(t *testing.T) {
 	defer func() { close(release); require.NoError(t, <-done) }()
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 	defer cancel()
-	got := ReviewTemporaryRun(ctx, &models.Config{}, file, false)
+	got := reviewTemporaryRun(ctx, &models.Config{}, file, false)
 	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
 	require.Contains(t, got.Message, "another kwt command")
 	require.DirExists(t, l.Path)
@@ -242,7 +246,7 @@ func TestTemporaryRecoveryGenerationChangedAfterPreview(t *testing.T) {
 	file, l, repo := temporaryRecoveryFixture(t)
 	// Dirty output causes a stable, non-mutating preview on hosts with unrelated processes.
 	require.NoError(t, os.WriteFile(filepath.Join(l.Path, "output"), []byte("keep"), 0600))
-	preview := ReviewTemporaryRun(t.Context(), &models.Config{}, file, false)
+	preview := reviewTemporaryRun(t.Context(), &models.Config{}, file, false)
 	require.Equal(t, "dirty_worktree", preview.Reason, preview.Message)
 	require.NoError(t, os.Remove(filepath.Join(l.Path, "output")))
 	sharedRepo, err := git.NewWithContext(t.Context(), repo).WorktreeRepository(t.Context(), nil)
@@ -250,7 +254,7 @@ func TestTemporaryRecoveryGenerationChangedAfterPreview(t *testing.T) {
 	state, err := sharedRepo.ObserveRegistration(t.Context(), l.Path, appworktree.TemporaryIdentityFile)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(state.GitDir, appworktree.TemporaryIdentityFile), []byte("00000000000000000000000000000000\n"), 0600))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "generation_changed", got.Reason, got.Message)
 	require.DirExists(t, l.Path)
 	require.FileExists(t, file)
@@ -264,7 +268,7 @@ func TestTemporaryRecoveryInvalidLeasePreservesCheckout(t *testing.T) {
 	before, err := sharedRepo.ObserveRegistration(t.Context(), l.Path, appworktree.TemporaryIdentityFile)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(file, []byte("{broken"), 0600))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "path_unavailable", got.Reason, got.Message)
 	require.Equal(t, file, got.File)
 	require.DirExists(t, l.Path)
@@ -282,7 +286,7 @@ func TestTemporaryRecoveryStaleRegistrationChangedMarker(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.RemoveAll(l.Path))
 	require.NoError(t, os.WriteFile(filepath.Join(registration.GitDir, appworktree.TemporaryIdentityFile), []byte("00000000000000000000000000000000\n"), 0600))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "generation_changed", got.Reason, got.Message)
 	require.DirExists(t, registration.GitDir)
 	require.DirExists(t, filepath.Dir(l.Path))
@@ -293,7 +297,7 @@ func TestTemporaryRecoveryUnknownChild(t *testing.T) {
 	file, l, _ := temporaryRecoveryFixture(t)
 	l.State, l.RunnerPGID, l.ChildPID = "running", 0, 0
 	require.NoError(t, l.Write(filepath.Dir(file)))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
 	require.DirExists(t, l.Path)
 	require.FileExists(t, file)
@@ -304,7 +308,7 @@ func TestTemporaryRecoveryReplacedDirectory(t *testing.T) {
 	require.NoError(t, os.Rename(l.Path, l.Path+".original"))
 	require.NoError(t, os.Mkdir(l.Path, 0700))
 	require.NoError(t, os.Rename(filepath.Join(l.Path+".original", ".git"), filepath.Join(l.Path, ".git")))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "path_unavailable", got.Reason, got.Message)
 	require.DirExists(t, l.Path)
 	require.DirExists(t, l.Path+".original")
@@ -316,7 +320,7 @@ func TestTemporaryRecoveryUnknownProcessIdentity(t *testing.T) {
 	l.RunnerPID = int32(os.Getpid())
 	l.RunnerIdentity = "unrecognizable"
 	require.NoError(t, l.Write(filepath.Dir(file)))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
 	require.DirExists(t, l.Path)
 	require.FileExists(t, file)
@@ -326,7 +330,7 @@ func TestTemporaryRecoveryUnknownChildWithoutGroup(t *testing.T) {
 	file, l, _ := temporaryRecoveryFixture(t)
 	l.State, l.RunnerPGID, l.ChildPID = "running", 0, 0
 	require.NoError(t, l.Write(filepath.Dir(file)))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, false)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, false)
 	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
 	require.Contains(t, got.Message, "child identity is unknown")
 }
@@ -345,7 +349,7 @@ func TestTemporaryRecoveryUnknownChildRunning(t *testing.T) {
 	l.ChildIdentity = ""
 	l.RunnerPGID = 0
 	require.NoError(t, l.Write(filepath.Dir(file)))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
 	require.Contains(t, got.Message, "child identity is unknown")
 	require.DirExists(t, l.Path)
@@ -359,7 +363,7 @@ func TestTemporaryRecoveryUnknownChildExited(t *testing.T) {
 	l.ChildIdentity = ""
 	l.RunnerPGID = 0
 	require.NoError(t, l.Write(filepath.Dir(file)))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
 	require.Contains(t, got.Message, "child identity is unknown")
 	require.DirExists(t, l.Path)
@@ -375,7 +379,7 @@ func TestTemporaryRecoveryMissingCheckoutUnknownChild(t *testing.T) {
 	require.NoError(t, l.Write(filepath.Dir(file)))
 	require.NoError(t, os.RemoveAll(l.Path))
 	for _, remove := range []bool{false, true} {
-		got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, remove)
+		got := reviewTemporaryRun(t.Context(), &models.Config{}, file, remove)
 		require.Equal(t, "worktree_in_use", got.Reason, got.Message)
 		require.Contains(t, got.Message, "child identity is unknown")
 		require.DirExists(t, filepath.Dir(l.Path))
@@ -412,7 +416,7 @@ func TestTemporaryRecoveryKeepBeforeCreation(t *testing.T) {
 	lease.ChildPID = childPID
 	lease.ChildIdentity = childIdentity
 	require.NoError(t, lease.Write(dir))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, false)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, false)
 	require.Equal(t, "temporary_run_retained", got.Reason, got.Message)
 	require.DirExists(t, checkout.Path())
 	require.FileExists(t, file)
@@ -424,7 +428,7 @@ func TestTemporaryRecoveryDeadChildDeadGroupRecovers(t *testing.T) {
 	l.RunnerPGID = 0
 	require.NotZero(t, l.ChildPID)
 	require.NoError(t, l.Write(filepath.Dir(file)))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "removed", got.Reason, got.Message)
 	require.NoFileExists(t, file)
 }
@@ -467,8 +471,8 @@ func testTemporaryRecoveryMaskedEdits(t *testing.T, replaceSource bool, flag str
 	id, err := appworktree.TemporaryDirectoryID(lease.Path)
 	require.NoError(t, err)
 	require.Equal(t, lease.DirectoryID, id)
-	preview := ReviewTemporaryRun(t.Context(), &models.Config{}, file, false)
-	result := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	preview := reviewTemporaryRun(t.Context(), &models.Config{}, file, false)
+	result := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	if preview.Reason == "would_remove" || result.Reason == "removed" {
 		t.Errorf("modified checkout must be skipped: preview=%s removal=%s", preview.Reason, result.Reason)
 	}

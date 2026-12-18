@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kwt/internal/config"
@@ -36,14 +35,7 @@ func reviewTemporaryRuns(ctx context.Context, cfg *models.Config, remove bool) (
 		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		runCtx := ctx
-		cancel := func() {}
-		if !remove {
-			runCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
-		}
-		result := reviewer.ReviewTemporaryRun(runCtx, cfg, filepath.Join(dir, entry.Name()), remove)
-		cancel()
-		results = append(results, result)
+		results = append(results, reviewer.ReviewTemporaryRun(ctx, cfg, filepath.Join(dir, entry.Name()), remove))
 	}
 	return results, nil
 }
@@ -76,7 +68,7 @@ func temporaryRemediation(d lifecycle.TemporaryDecision) string {
 		return "Inspect the checkout and registration; once the checkout is confirmed gone, use git worktree prune and retry."
 	case "path_unavailable":
 		return "If the repository or checkout is confirmed gone, or the lease is unreadable, delete the lease file " + d.File + "; otherwise inspect the checkout and its Git registration before removing it by hand."
-	case "generation_changed", "head_changed", "repository_identity_changed", "backlink_changed", "registration_changed":
+	case "generation_changed", "head_changed", "registration_changed":
 		return "Inspect the checkout and its Git registration before removing it by hand."
 	}
 	return ""

@@ -23,7 +23,7 @@ func TestTemporaryRecoveryLiveGroupOutsideCheckout(t *testing.T) {
 	l.RunnerPGID = syscall.Getpgrp()
 	require.NotZero(t, l.ChildPID)
 	require.NoError(t, l.Write(filepath.Dir(file)))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
 	require.Contains(t, got.Message, "process group")
 	require.DirExists(t, l.Path)
@@ -35,7 +35,7 @@ func TestTemporaryRecoveryLiveGroupNamesGroup(t *testing.T) {
 	l.State = "running"
 	l.RunnerPGID = syscall.Getpgrp()
 	require.NoError(t, l.Write(filepath.Dir(file)))
-	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
 	require.Contains(t, got.Message, "process group "+strconv.Itoa(l.RunnerPGID))
 	require.Contains(t, got.Message, "invoking shell")
@@ -57,7 +57,7 @@ func TestTemporaryRecoveryMissingCheckoutLiveChild(t *testing.T) {
 	require.NoError(t, l.Write(filepath.Dir(file)))
 	require.NoError(t, os.RemoveAll(l.Path))
 	for _, remove := range []bool{false, true} {
-		got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, remove)
+		got := reviewTemporaryRun(t.Context(), &models.Config{}, file, remove)
 		require.Equal(t, "worktree_in_use", got.Reason, got.Message)
 		require.Contains(t, got.Message, "recorded child is alive")
 		require.FileExists(t, file)
@@ -72,7 +72,7 @@ func TestTemporaryRecoveryMissingCheckoutLiveGroup(t *testing.T) {
 	require.NoError(t, l.Write(filepath.Dir(file)))
 	require.NoError(t, os.RemoveAll(l.Path))
 	for _, remove := range []bool{false, true} {
-		got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, remove)
+		got := reviewTemporaryRun(t.Context(), &models.Config{}, file, remove)
 		require.Equal(t, "worktree_in_use", got.Reason, got.Message)
 		require.Contains(t, got.Message, "process group")
 		require.FileExists(t, file)
@@ -139,7 +139,7 @@ exit "$result"
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cfg := &models.Config{}
 	cfg.Workspace.CoreSocket = fake.Socket()
-	decision := ReviewTemporaryRun(t.Context(), cfg, file, true)
+	decision := reviewTemporaryRun(t.Context(), cfg, file, true)
 	t.Logf("recovery: %s: %s", decision.Reason, decision.Message)
 	require.FileExists(t, filepath.Join(lease.Path, "keep"))
 	require.FileExists(t, file)

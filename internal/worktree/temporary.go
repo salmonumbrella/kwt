@@ -64,9 +64,7 @@ func CreateTemporary(ctx context.Context, g *git.Git, revision string, keep bool
 	if err != nil {
 		return nil, errors.Join(err, os.Remove(physical))
 	}
-	if keep {
-		lease.Retained = true
-	}
+	lease.Retained = keep
 	if err := lease.Write(leaseDir); err != nil {
 		return nil, errors.Join(err, os.Remove(physical))
 	}
@@ -137,13 +135,8 @@ func (c *TemporaryCheckout) Discard(ctx context.Context) error {
 
 // SetState persists a lifecycle transition before the associated work begins.
 func (c *TemporaryCheckout) SetState(state string, pgid int) error {
-	previous := c.lease
 	c.lease.State, c.lease.RunnerPGID = state, pgid
-	if err := c.lease.Write(c.leaseDir); err != nil {
-		c.lease = previous
-		return err
-	}
-	return nil
+	return c.lease.Write(c.leaseDir)
 }
 
 func (c *TemporaryCheckout) SetChild(ctx context.Context, pid int32) error {

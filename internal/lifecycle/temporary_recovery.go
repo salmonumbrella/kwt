@@ -48,11 +48,14 @@ func temporaryProcessAlive(ctx context.Context, pid int32, identity daemon.Proce
 }
 
 func temporaryReason(err error) (string, string) {
+	var te *temporaryError
 	var lock *shared.LockWaitError
 	var inUse *worktreeProcessConditionError
 	var inaccessible *worktreeProcessInspectionError
 	var cond *shared.ConditionError
 	switch {
+	case errors.As(err, &te):
+		return te.reason, te.message
 	case errors.As(err, &lock), errors.Is(err, context.DeadlineExceeded), errors.Is(err, shared.ErrCreationInProgress):
 		return "worktree_in_use", "another kwt command holds this repository or is creating a worktree; retry"
 	case errors.As(err, &inUse):
@@ -209,11 +212,6 @@ func (r *TemporaryReviewer) checkProcesses(ctx context.Context, path string) err
 }
 
 // ReviewTemporaryRun classifies a lease and, only when requested, removes its verified artifacts.
-func ReviewTemporaryRun(ctx context.Context, cfg *models.Config, file string, remove bool) TemporaryDecision {
-	return (&TemporaryReviewer{}).ReviewTemporaryRun(ctx, cfg, file, remove)
-}
-
-// ReviewTemporaryRun classifies a lease using shared advisory observations.
 func (r *TemporaryReviewer) ReviewTemporaryRun(ctx context.Context, cfg *models.Config, file string, remove bool) TemporaryDecision {
 	d := TemporaryDecision{File: file}
 	l, err := appworktree.ReadTemporaryLease(file)
@@ -258,23 +256,13 @@ func (r *TemporaryReviewer) ReviewTemporaryRun(ctx context.Context, cfg *models.
 		if observed.Locked {
 			return temporarySkip(d, "locked_worktree", "worktree registration is locked")
 		}
-		if err := temporaryOwnership(ctx, l); err != nil {
-			var te *temporaryError
-			if errors.As(err, &te) {
-				return temporarySkip(d, te.reason, te.message)
-			}
-			reason, msg := temporaryReason(err)
-			return temporarySkip(d, reason, msg)
+		if err = temporaryOwnership(ctx, l); err == nil {
+			_, err = PrepareCoreWorkspaceRemoval(ctx, cfg, l.Path, l.RunID)
 		}
-		_, err = PrepareCoreWorkspaceRemoval(ctx, cfg, l.Path, l.RunID)
 	} else {
 		_, err = temporaryChecks(ctx, l, func(req shared.RemovalRequest) (shared.RemovalCheck, error) { return repo.InspectRemoval(ctx, req) }, cfg, r.checkProcesses)
 	}
 	if err != nil {
-		var te *temporaryError
-		if errors.As(err, &te) {
-			return temporarySkip(d, te.reason, te.message)
-		}
 		reason, msg := temporaryReason(err)
 		return temporarySkip(d, reason, msg)
 	}
@@ -322,10 +310,6 @@ func (r *TemporaryReviewer) ReviewTemporaryRun(ctx context.Context, cfg *models.
 		return nil
 	})
 	if err != nil {
-		var te *temporaryError
-		if errors.As(err, &te) {
-			return temporarySkip(d, te.reason, te.message)
-		}
 		reason, msg := temporaryReason(err)
 		return temporarySkip(d, reason, msg)
 	}

@@ -8,9 +8,6 @@ type Reason string
 const (
 	TemporaryRunActive          Reason = "temporary_run_active"
 	TemporaryRunRetained        Reason = "temporary_run_retained"
-	TemporaryCreationIncomplete Reason = "temporary_creation_incomplete"
-	TemporaryCheckoutAttached   Reason = "temporary_checkout_attached"
-	WorktreeInUse               Reason = "worktree_in_use"
 	Removed                     Reason = "removed"
 	WouldRemove                 Reason = "would_remove"
 	MissingGeneration           Reason = "missing_generation"
