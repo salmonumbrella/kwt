@@ -141,6 +141,11 @@ func createCheckpointFork(ctx context.Context, manager *worktree.Manager, root, 
 	if err := b.Check(ctx, root); err != nil {
 		return shared.CreateResult{}, err
 	}
+	return createValidatedCheckpointFork(ctx, manager, root, branch, path, b)
+}
+
+// The caller validated this immutable payload before any creation side effects.
+func createValidatedCheckpointFork(ctx context.Context, manager *worktree.Manager, root, branch, path string, b *worktree.Handoff) (shared.CreateResult, error) {
 	if !b.Local {
 		return createHandoff(ctx, manager, root, branch, path, b)
 	}

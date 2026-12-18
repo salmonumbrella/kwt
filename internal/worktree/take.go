@@ -24,6 +24,18 @@ func overlaps(a, b string) bool {
 	return a == "" || b == "" || a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
+// Conservatively reject case aliases even on case-sensitive volumes: the
+// destination may have different filesystem semantics from the source.
+func checkpointPathsOverlap(a, b string) bool {
+	aParts, bParts := strings.Split(a, "/"), strings.Split(b, "/")
+	for i := 0; i < len(aParts) && i < len(bParts); i++ {
+		if !strings.EqualFold(aParts[i], bParts[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func parseTakes(specs []string) ([]take, error) {
 	var takes []take
 	for _, spec := range specs {
@@ -401,7 +413,7 @@ func (m *Manager) CheckCheckpointCopyPaths(restored []string) error {
 func checkCheckpointLexicalCopies(copies, restored []string) error {
 	for _, file := range copies {
 		for _, path := range restored {
-			if overlaps(filepath.ToSlash(file), path) {
+			if checkpointPathsOverlap(filepath.ToSlash(file), path) {
 				return checkpointCopyConflict(file, path)
 			}
 		}
@@ -429,7 +441,7 @@ func (m *Manager) RunCheckpointSetup(ctx context.Context, branch, dst string, re
 		return err
 	}
 	m.runPostWorktreeSetupWithCopies(ctx, branch, dst, copies)
-	return nil
+	return ctx.Err()
 }
 
 // checkCopyDestinations resolves each selected path once and validates every copy
@@ -470,7 +482,10 @@ func checkCopyDestinations(dst string, copies, selected []string, checkpoint boo
 			}
 			if checkpoint {
 				selectedRel, err := filepath.Rel(root, resolvedSelected[i])
-				if err != nil || overlaps(filepath.ToSlash(rel), filepath.ToSlash(selectedRel)) {
+				copyInfo, copyErr := os.Stat(resolved)
+				selectedInfo, selectedErr := os.Stat(resolvedSelected[i])
+				sameFile := copyErr == nil && selectedErr == nil && os.SameFile(copyInfo, selectedInfo)
+				if err != nil || sameFile || checkpointPathsOverlap(filepath.ToSlash(rel), filepath.ToSlash(selectedRel)) {
 					return checkpointCopyConflict(file, path)
 				}
 			} else if resolved != copyPath {

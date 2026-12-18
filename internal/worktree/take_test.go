@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/git"
@@ -27,6 +28,32 @@ func TestTakeSelectors(t *testing.T) {
 		_, err := parseTakes(specs)
 		require.NoError(t, err)
 	}
+}
+
+func TestCheckpointCopyRejectsCaseAliases(t *testing.T) {
+	require.ErrorContains(t, checkCopyDestinations(t.TempDir(), []string{"readme.md"}, []string{"README.md"}, true), "conflicts")
+	require.ErrorContains(t, checkCopyDestinations(t.TempDir(), []string{"DIR/file"}, []string{"dir"}, true), "conflicts")
+}
+
+func TestCheckpointCopyRejectsSameFileAliases(t *testing.T) {
+	dst := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dst, "restored"), []byte("saved"), 0600))
+	if err := os.Link(filepath.Join(dst, "restored"), filepath.Join(dst, "alias")); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	require.ErrorContains(t, checkCopyDestinations(dst, []string{"alias"}, []string{"restored"}, true), "conflicts")
+}
+
+func TestCheckpointSetupReturnsCancellation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	r := NewTestRepository(t)
+	m := New(git.NewWithContext(t.Context(), r.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", SetupCommands: []string{"exec sleep 10"}}}})
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	err := m.RunCheckpointSetup(ctx, "fork", r.Path, nil)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 func TestTakeSetup(t *testing.T) {

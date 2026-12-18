@@ -283,6 +283,9 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		layoutRequested := addLayout != "" || addSelectLayout
 		unreviewedSource := !addBranch || (cp != nil && !cp.Local)
 		if unreviewedSource && layoutRequested {
+			if cp != nil && !cp.Local {
+				return fmt.Errorf("an unreviewed checkpoint cannot be combined with --layout/--select-layout; inspect the checkout, then run kwt open")
+			}
 			return fmt.Errorf(
 				"existing branches cannot be combined with --layout/--select-layout; " +
 					"inspect the checkout, then run kwt open",
@@ -368,7 +371,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			var created shared.CreateResult
 			var mutationErr error
 			if cp != nil {
-				created, mutationErr = createCheckpointFork(commandContext, ctx.WorktreeManager, mainPath, branch, path, cp.Handoff)
+				created, mutationErr = createValidatedCheckpointFork(commandContext, ctx.WorktreeManager, mainPath, branch, path, cp.Handoff)
 			} else {
 				created, mutationErr = ctx.WorktreeManager.Create(commandContext, worktree.CreateOptions{
 					Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes,
@@ -383,7 +386,11 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			if addExpires != "" {
 				reg, registryErr := registry.New()
 				if registryErr != nil {
-					return fmt.Errorf("failed to open registry: %w", registryErr)
+					err := fmt.Errorf("failed to open registry: %w", registryErr)
+					if cp != nil {
+						return handoffCreateError(created, err)
+					}
+					return err
 				}
 
 				t := time.Now().Add(expiresDuration)
@@ -398,7 +405,11 @@ func runAdd(cmd *cobra.Command, args []string) error {
 					branch,
 					expiresAt,
 				); err != nil {
-					return fmt.Errorf("failed to register worktree: %w", err)
+					err = fmt.Errorf("failed to register worktree: %w", err)
+					if cp != nil {
+						return handoffCreateError(created, err)
+					}
+					return err
 				}
 			}
 

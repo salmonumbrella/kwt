@@ -381,6 +381,55 @@ func TestCheckpointForkSetupDependsOnOrigin(t *testing.T) {
 	require.True(t, entry.RemoteOrigin)
 }
 
+func TestCheckpointForkCanceledSetupReportsRecovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	source, _ := handoffFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved edit\n"), 0600))
+	item, err := worktree.SaveCheckpoint(t.Context(), source, t.TempDir(), "saved", nil, true)
+	require.NoError(t, err)
+	manager := worktree.New(git.NewWithContext(t.Context(), source), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", SetupCommands: []string{"exec sleep 10"}}}})
+	dest := filepath.Join(t.TempDir(), "fork")
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	_, err = createCheckpointFork(ctx, manager, source, "canceled-setup", dest, item.Handoff)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, dest)
+	require.ErrorContains(t, err, "kwt remove")
+	data, err := os.ReadFile(filepath.Join(dest, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "saved edit\n", string(data))
+}
+
+func TestCheckpointExpirationFailureReportsRecovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setup uses POSIX shell")
+	}
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, _ := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "README.md"), []byte("saved edit\n"), 0600))
+	out, diag, err := runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "save", "--label", "failure")
+	require.NoError(t, err, "%s %s", out, diag)
+	var item struct{ ID string }
+	require.NoError(t, json.Unmarshal(out, &item))
+	f, err := os.OpenFile(filepath.Join(home, "config.toml"), os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = fmt.Fprintln(f, "\n[[repository_settings]]\nrepository = '**'\nsetup_commands = ['rm -f \"$KWT_HOME/registry.json\"; mkdir \"$KWT_HOME/registry.json\"']")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	dest := filepath.Join(t.TempDir(), "fork")
+	out, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "registry-failure", dest, "--checkpoint", item.ID, "--expires", "1d", "--no-launch")
+	require.Error(t, err, "%s %s", out, diag)
+	require.Contains(t, string(out)+string(diag), dest)
+	require.Contains(t, string(out)+string(diag), "kwt remove")
+	data, err := os.ReadFile(filepath.Join(dest, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "saved edit\n", string(data))
+}
+
 func TestCheckpointForkAfterDropIsIndependent(t *testing.T) {
 	source, _ := handoffFixture(t)
 	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0600))
@@ -783,6 +832,11 @@ func TestCheckpointSubprocessPRProtectionAndExpiration(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out, &item))
 	require.False(t, item.Local)
 	prID := item.ID
+	refused := filepath.Join(t.TempDir(), "layout-refused")
+	out, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "layout-refused", refused, "--checkpoint", prID, "--layout", "default")
+	require.Error(t, err)
+	require.Contains(t, string(out)+string(diag), "unreviewed checkpoint")
+	require.NoDirExists(t, refused)
 	dest := filepath.Join(t.TempDir(), "expires")
 	out, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "expiring", dest, "--expires", "1d", "--no-launch")
 	require.NoError(t, err, "%s %s", out, diag)
