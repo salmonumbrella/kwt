@@ -25,9 +25,10 @@ var (
 )
 
 var (
-	mergeCwdLocal  = config.MergeCwdLocal
-	configInitErr  error
-	skipConfigInit bool
+	mergeCwdLocal         = config.MergeCwdLocal
+	mergeCwdLocalNoPrompt = config.MergeCwdLocalWithoutPrompt
+	configInitErr         error
+	skipConfigInit        bool
 
 	stdinIsTerminal = func() bool {
 		return term.IsTerminal(int(os.Stdin.Fd()))
@@ -58,6 +59,9 @@ one terminal dashboard, JSON CLI, and local daemon.`,
 		}
 		if cmd == cmd.Root() {
 			return nil
+		}
+		if cmd == addCmd && addDryRun {
+			return mergeCwdLocalNoPrompt()
 		}
 		return mergeCwdLocal()
 	},

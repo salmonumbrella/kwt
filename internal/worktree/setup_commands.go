@@ -25,13 +25,19 @@ type SetupResult struct {
 // (empty or whitespace-only commands are skipped silently).
 func RunSetupCommands(ctx context.Context, executor Executor, dir string, commands []string) []SetupResult {
 	results := make([]SetupResult, 0, len(commands))
-	for _, cmd := range commands {
-		trimmed := strings.TrimSpace(cmd)
-		if trimmed == "" {
-			continue
-		}
+	for _, trimmed := range runnableCommands(commands) {
 		output, err := executor.ExecuteInDirWithOutput(ctx, dir, "sh", "-c", trimmed)
 		results = append(results, SetupResult{Command: trimmed, Output: output, Err: err})
 	}
 	return results
+}
+
+func runnableCommands(commands []string) []string {
+	var result []string
+	for _, command := range commands {
+		if trimmed := strings.TrimSpace(command); trimmed != "" {
+			result = append(result, trimmed)
+		}
+	}
+	return result
 }

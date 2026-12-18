@@ -226,6 +226,14 @@ spaces. `repository` may also be a glob such as `**/acme/widget`; trusted
 repository-local glob selectors remain repository selectors rather than being
 resolved as paths beneath that repository.
 
+For normal new-branch creation, the first matching rule claims each file; later
+rules do not retry it. Copies refuse tracked symlinks, file ancestors,
+directories and submodules, and source reads and destination writes cannot escape
+their roots. A destination symlink introduced after planning can still be
+followed if it stays inside the checkout. Use
+[`kwt add --dry-run --json`](cli.md#kwt-add-and-kwt-branches) to inspect the
+copy and setup decisions first. The preview does not support `--take`.
+
 With `kwt add -b --take`, a `copy_files` match that overlaps a selected path
 and exists in the selected snapshot or HEAD stops creation. Ignored, untracked
 files are not selected and can still be copied. Other files copy from the

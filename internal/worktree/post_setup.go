@@ -9,7 +9,6 @@ import (
 
 	"go.kenn.io/kwt/internal/command"
 	"go.kenn.io/kwt/internal/credentials"
-	"go.kenn.io/kwt/internal/filesystem"
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
@@ -18,18 +17,18 @@ import (
 
 // runPostWorktreeSetup runs file copy and setup commands for the new worktree.
 // branch is used as the raw value for {{.Branch}} in templated setup commands.
-func (m *Manager) runPostWorktreeSetup(branch, worktreePath string) {
-	m.runPostWorktreeSetupWithExecutor(context.Background(), command.NewStandardExecutor(), branch, worktreePath)
+func (m *Manager) runPostWorktreeSetup(ctx context.Context, branch, worktreePath string) {
+	m.runPostWorktreeSetupWithExecutor(ctx, command.NewStandardExecutor(), branch, worktreePath)
+}
+
+func (m *Manager) runPostWorktreeSetupWithCopies(ctx context.Context, branch, worktreePath string, copies []string) {
+	m.runPostWorktreeSetupWithExecutorAndCopies(ctx, command.NewStandardExecutor(), branch, worktreePath, &copies)
 }
 
 // runPostWorktreeSetupWithExecutor is the test seam for runPostWorktreeSetup.
 // It returns the SetupResult slice so tests can assert on per-command outcomes.
 func (m *Manager) runPostWorktreeSetupWithExecutor(ctx context.Context, executor Executor, branch, worktreePath string) []SetupResult {
 	return m.runPostWorktreeSetupWithExecutorAndCopies(ctx, executor, branch, worktreePath, nil)
-}
-
-func (m *Manager) runPostWorktreeSetupWithCopies(ctx context.Context, branch, worktreePath string, copies []string) {
-	m.runPostWorktreeSetupWithExecutorAndCopies(ctx, command.NewStandardExecutor(), branch, worktreePath, &copies)
 }
 
 func (m *Manager) runPostWorktreeSetupWithExecutorAndCopies(ctx context.Context, executor Executor, branch, worktreePath string, copies *[]string) []SetupResult {
@@ -49,10 +48,10 @@ func (m *Manager) runPostWorktreeSetupWithExecutorAndCopies(ctx context.Context,
 	}
 
 	var copyErrors []error
-	if copies == nil {
-		copyErrors = CopyFilesWithGlob(filesystem.NewStandardFileSystem(), repoRoot, worktreePath, repoSetting.CopyFiles)
-	} else {
+	if copies != nil {
 		copyErrors = copyFileMatchesInRoot(repoRoot, worktreePath, *copies)
+	} else {
+		copyErrors = m.copyFilesInCheckout(ctx, repoRoot, worktreePath, repoSetting.CopyFiles)
 	}
 	for _, err := range copyErrors {
 		fmt.Fprintf(os.Stderr, "[kwt] file copy error: %v\n", err)
@@ -119,10 +118,17 @@ func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) {
 	data := buildSetupTemplateData(m.git, branch, path)
 	env := credentials.StripEnvironment(os.Environ(), credentials.ProtectedNames(m.config))
 	executor := &safeSetupExecutor{env: env}
-	runRenderedSetup(ctx, executor, path, branchSafeCommands(setting.SetupCommands, data), data)
+	commands, unsafe, laterLine := branchSafeCommands(setting.SetupCommands, data)
+	if unsafe > 0 {
+		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d setup command(s) that use the branch or path: branch name contains characters unsafe for shell commands\n", unsafe)
+	}
+	if laterLine > 0 {
+		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d multi-line setup command(s) that use the branch or path after their first line\n", laterLine)
+	}
+	runRenderedSetup(ctx, executor, path, commands, data)
 }
 
-// branchSafeCommands drops, with a warning, each command whose rendering
+// branchSafeCommands drops each command whose rendering
 // depends on the branch-derived Branch or Path values when that rendering could
 // let the branch name change how the shell reads the command: the branch holds
 // shell-special characters, or a line after the first carries those values,
@@ -130,7 +136,7 @@ func (m *Manager) RunUnreviewedSetup(ctx context.Context, branch, path string) {
 // when rendering with them changed alters its text; Hash is hex and never
 // unsafe. Commands that fail to render stay so runRenderedSetup reports the
 // template error.
-func branchSafeCommands(commands []string, data *template.TemplateData) []string {
+func branchSafeCommands(commands []string, data *template.TemplateData) ([]string, int, int) {
 	// A NUL on both sides differs from every real value, which cannot hold one.
 	altered := *data
 	altered.Branch, altered.Path = "\x00"+data.Branch+"\x00", "\x00"+data.Path+"\x00"
@@ -150,13 +156,7 @@ func branchSafeCommands(commands []string, data *template.TemplateData) []string
 		}
 		kept = append(kept, cmd)
 	}
-	if unsafe > 0 {
-		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d setup command(s) that use the branch or path: branch name contains characters unsafe for shell commands\n", unsafe)
-	}
-	if laterLine > 0 {
-		fmt.Fprintf(os.Stderr, "[kwt] warning: skipped %d multi-line setup command(s) that use the branch or path after their first line\n", laterLine)
-	}
-	return kept
+	return kept, unsafe, laterLine
 }
 
 // valueAfterFirstLine reports whether a line of rendered after the first
@@ -198,13 +198,9 @@ func (e *safeSetupExecutor) ExecuteInDirWithOutput(ctx context.Context, dir, nam
 // runRenderedSetup renders setup commands, runs them in path, and reports
 // template errors, output, and command failures as warnings.
 func runRenderedSetup(ctx context.Context, executor Executor, path string, commands []string, data *template.TemplateData) []SetupResult {
-	toRun := make([]string, 0, len(commands))
-	for _, rc := range template.RenderCommands(commands, data) {
-		if rc.Err != nil {
-			fmt.Fprintf(os.Stderr, "[kwt] setup command template error: %v\n", rc.Err)
-			continue
-		}
-		toRun = append(toRun, rc.Rendered)
+	toRun, failed := renderedSetup(commands, data)
+	for _, rc := range failed {
+		fmt.Fprintf(os.Stderr, "[kwt] setup command template error: %v\n", rc.Err)
 	}
 
 	results := RunSetupCommands(ctx, executor, path, toRun)
@@ -218,4 +214,17 @@ func runRenderedSetup(ctx context.Context, executor Executor, path string, comma
 	}
 
 	return results
+}
+
+func renderedSetup(commands []string, data *template.TemplateData) ([]string, []template.RenderedCommand) {
+	var run []string
+	var failed []template.RenderedCommand
+	for _, rc := range template.RenderCommands(commands, data) {
+		if rc.Err != nil {
+			failed = append(failed, rc)
+		} else {
+			run = append(run, rc.Rendered)
+		}
+	}
+	return runnableCommands(run), failed
 }

@@ -398,6 +398,19 @@ func (m *Manager) PreparePathForRepository(
 func (m *Manager) preparePath(
 	customPath, branch string, repoInfo *url.RepositoryInfo,
 ) (string, error) {
+	path, err := m.resolvePath(customPath, branch, repoInfo)
+	if err != nil {
+		return "", err
+	}
+	if m.config.Worktree.AutoMkdir {
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			return "", fmt.Errorf("failed to create directory: %w", err)
+		}
+	}
+	return path, nil
+}
+
+func (m *Manager) resolvePath(customPath, branch string, repoInfo *url.RepositoryInfo) (string, error) {
 	path := customPath
 	generated := path == ""
 	if generated {
@@ -418,13 +431,6 @@ func (m *Manager) preparePath(
 
 	if err := tmux.ValidateStartDirectory(path); err != nil {
 		return "", err
-	}
-
-	if m.config.Worktree.AutoMkdir {
-		dir := filepath.Dir(path)
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return "", fmt.Errorf("failed to create directory: %w", err)
-		}
 	}
 
 	return path, nil

@@ -434,6 +434,14 @@ func MergeCwdLocal() error {
 	return nil
 }
 
+// MergeCwdLocalWithoutPrompt applies the existing trust decision without prompting.
+func MergeCwdLocalWithoutPrompt() error {
+	if err := mergeLocalConfig(nil, nil, false); err != nil {
+		return fmt.Errorf("failed to merge local config: %w", err)
+	}
+	return nil
+}
+
 // LoadRepoLayoutDefault reads <repoRoot>/.kwt.toml (trust-gated, in isolation)
 // and returns its layouts.default. Returns "" when the file is absent,
 // untrusted in a non-interactive session, declined, a symlink or not a regular

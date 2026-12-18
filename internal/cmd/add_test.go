@@ -684,6 +684,7 @@ func putFakeTmuxOnPath(t *testing.T) {
 func resetAddCommandFlags(t *testing.T) {
 	t.Helper()
 
+	oldDryRun, oldJSON, oldExplain := addDryRun, addJSON, addExplainPath
 	oldAddBranch := addBranch
 	oldAddInteractive := addInteractive
 	oldAddForce := addForce
@@ -697,6 +698,7 @@ func resetAddCommandFlags(t *testing.T) {
 	oldAddExpectedRegistration := addExpectedRegistration
 
 	t.Cleanup(func() {
+		addDryRun, addJSON, addExplainPath = oldDryRun, oldJSON, oldExplain
 		addBranch = oldAddBranch
 		addInteractive = oldAddInteractive
 		addForce = oldAddForce
@@ -710,6 +712,7 @@ func resetAddCommandFlags(t *testing.T) {
 		addExpectedRegistration = oldAddExpectedRegistration
 	})
 
+	addDryRun, addJSON, addExplainPath = false, false, ""
 	addBranch = false
 	addInteractive = false
 	addForce = false

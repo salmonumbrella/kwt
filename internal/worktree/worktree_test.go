@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	configpkg "go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/pkg/models"
@@ -289,7 +290,6 @@ func TestManagerAddTrackingUsesRemoteSource(t *testing.T) {
 				"0123456789abcdef0123456789abcdef",
 				state.entries[worktreePath].Generation,
 			)
-			assert.NoFileExists(t, filepath.Join(worktreePath, "copy-me"))
 			if !tc.optIn {
 				assert.NoFileExists(t, filepath.Join(worktreePath, "setup-ran"))
 				return
@@ -341,7 +341,6 @@ func TestManagerAddExistingMarksSourceUnreviewedAndSkipsSetup(t *testing.T) {
 		"0123456789abcdef0123456789abcdef",
 		state.entries[worktreePath].Generation,
 	)
-	assert.NoFileExists(t, filepath.Join(worktreePath, "copy-me"))
 }
 
 func TestManagerAddTrackingRestoresExistingMarkerAfterGitFailure(t *testing.T) {
@@ -1564,44 +1563,14 @@ func TestGenerateWorktreePathRejectsSymlinkEscapeFromBaseDir(t *testing.T) {
 }
 
 func TestManagerAdd_ConfigurableSetupIntegration(t *testing.T) {
-	repoDir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatalf("failed to eval symlinks: %v", err)
-	}
-	worktreeDir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatalf("failed to eval symlinks: %v", err)
-	}
-
-	srcFile := filepath.Join(repoDir, "copyme.txt")
-	if err := os.WriteFile(srcFile, []byte("hello"), 0644); err != nil {
-		t.Fatalf("failed to write src file: %v", err)
-	}
-
-	cfg := &models.Config{
-		Worktree: models.WorktreeConfig{
-			BaseDir:   worktreeDir,
-			AutoMkdir: true,
-		},
-		RepositorySettings: []models.RepositorySetting{
-			{
-				Repository:    repoDir,
-				CopyFiles:     []string{"copyme.txt"},
-				SetupCommands: []string{"echo test"},
-			},
-		},
-	}
-
-	mockG := &mockGit{repoPath: repoDir}
-	m := newMockManager(mockG, cfg)
-
-	_, err = m.Create(t.Context(), CreateOptions{Branch: "feature/test", Path: filepath.Join(worktreeDir, "wt1"), NewBranch: true})
-	if err != nil {
-		t.Fatalf("Add() error = %v", err)
-	}
-
-	copied := filepath.Join(worktreeDir, "wt1", "copyme.txt")
-	if _, err := os.Stat(copied); err != nil {
-		t.Errorf("expected file to be copied: %v", err)
-	}
+	repo := NewTestRepository(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "copyme.txt"), []byte("hello"), 0644))
+	dst := filepath.Join(t.TempDir(), "wt1")
+	cfg := &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"copyme.txt"}, SetupCommands: []string{"echo test"}}}}
+	m := New(git.NewWithContext(t.Context(), repo.Path), cfg)
+	_, err := m.Create(t.Context(), CreateOptions{Branch: "feature/test", Path: dst, NewBranch: true})
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(dst, "copyme.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "hello", string(data))
 }

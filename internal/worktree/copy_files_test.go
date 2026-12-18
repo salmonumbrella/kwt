@@ -8,7 +8,7 @@ import (
 	"go.kenn.io/kwt/internal/filesystem"
 )
 
-func TestCopyFilesWithGlob(t *testing.T) {
+func TestPlannedCopiesWithGlob(t *testing.T) {
 	tests := []struct {
 		name        string
 		dirs        []string
@@ -89,7 +89,7 @@ func TestCopyFilesWithGlob(t *testing.T) {
 			}
 
 			fs := filesystem.NewStandardFileSystem()
-			errs := CopyFilesWithGlob(fs, srcDir, dstDir, tt.patterns)
+			errs := writeCopies(srcDir, dstDir, planCopies(fs, srcDir, tt.patterns, map[string]string{}))
 			if len(errs) != 0 {
 				t.Errorf("expected no errors, got %v", errs)
 			}
