@@ -112,8 +112,11 @@ flag.
 
 Temporary pruning uses private run leases to find interrupted `kwt exec --temp`
 checkouts. It leaves active or retained runs, changed checkouts, and any dirty
-or ignored output alone. It never deletes branches or uses `--force`. A shared
-runner process group can keep a checkout in use until its other members exit.
+or ignored output alone. It never deletes branches or uses `--force`. Doctor
+and temporary pruning check the recorded child, the runner's process group when
+the runner leads it (on Unix), and process working directories. They cannot
+detect a descendant that leaves that group and uses the checkout only through
+absolute paths. A group shared with the runner's caller is not checked.
 Checkouts created before leases were introduced need manual inspection.
 
 Bare `kwt prune` exits with a usage error; use `kwt doctor --fix` for

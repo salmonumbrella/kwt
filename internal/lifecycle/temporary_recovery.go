@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/shirou/gopsutil/v4/process"
+	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kwt/internal/git"
 	appworktree "go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
@@ -27,23 +28,24 @@ func temporarySkip(d TemporaryDecision, reason, message string) TemporaryDecisio
 	return d
 }
 
-func temporaryProcessAlive(ctx context.Context, pid int32, created int64) (bool, error) {
-	if pid <= 0 || created <= 0 {
-		return false, errors.New("process identity is unavailable")
+func temporaryProcessAlive(ctx context.Context, pid int32, identity daemon.ProcessIdentity) (bool, error) {
+	record := daemon.RuntimeRecord{PID: int(pid), ProcessIdentityV2: identity}
+	switch daemon.RuntimeProcessScope(record) {
+	case daemon.ProcessScopeGone:
+		return false, nil
+	case daemon.ProcessScopeLocal:
+		exists, err := process.PidExistsWithContext(ctx, pid)
+		if err != nil || !exists {
+			return false, err
+		}
+		switch daemon.CompareProcessIdentity(int(pid), identity) {
+		case daemon.ProcessIdentityMatch:
+			return true, nil
+		case daemon.ProcessIdentityMismatch:
+			return false, nil
+		}
 	}
-	exists, err := process.PidExistsWithContext(ctx, pid)
-	if err != nil || !exists {
-		return false, err
-	}
-	p, err := process.NewProcessWithContext(ctx, pid)
-	if err != nil {
-		return false, err
-	}
-	actual, err := p.CreateTimeWithContext(ctx)
-	if err != nil {
-		return false, err
-	}
-	return actual == created, nil
+	return false, errors.New("process identity is unavailable")
 }
 
 func temporaryReason(err error) (string, string) {
@@ -52,7 +54,7 @@ func temporaryReason(err error) (string, string) {
 	var inaccessible *worktreeProcessInspectionError
 	var cond *shared.ConditionError
 	switch {
-	case errors.As(err, &lock), errors.Is(err, context.DeadlineExceeded), strings.Contains(err.Error(), "worktree creation in progress"):
+	case errors.As(err, &lock), errors.Is(err, context.DeadlineExceeded), errors.Is(err, shared.ErrCreationInProgress):
 		return "worktree_in_use", "another kwt command holds this repository or is creating a worktree; retry"
 	case errors.As(err, &inUse):
 		return "worktree_in_use", "processes use this checkout (PIDs " + strings.Join(processIDStrings(inUse.pids), ", ") + "); stop them and retry"
@@ -94,18 +96,20 @@ func temporaryChecks(ctx context.Context, l appworktree.TemporaryLease, inspect 
 		return nil, &shared.ConditionError{Reason: shared.ReasonDirty, Path: l.Path}
 	}
 	if l.ChildPID != 0 {
-		alive, err := temporaryProcessAlive(ctx, l.ChildPID, l.ChildCreateMS)
+		alive, err := temporaryProcessAlive(ctx, l.ChildPID, l.ChildIdentity)
 		if err != nil || alive {
 			return nil, &temporaryError{"worktree_in_use", "the recorded child is alive or cannot be inspected; stop it and retry"}
 		}
 	}
 	if l.State == "running" || (l.State == "exited" && l.RunnerPGID != 0) {
-		if !temporaryGroupSupported && l.ChildPID == 0 {
+		if l.RunnerPGID == 0 && l.ChildPID == 0 {
 			return nil, &temporaryError{"worktree_in_use", "the child identity is unknown; inspect the checkout manually"}
 		}
-		alive, err := temporaryGroupAlive(l.RunnerPGID)
-		if err != nil || alive {
-			return nil, &temporaryError{"worktree_in_use", "the runner's process group is still alive or cannot be inspected; stop its processes and retry"}
+		if l.RunnerPGID != 0 {
+			alive, err := temporaryGroupAlive(l.RunnerPGID)
+			if err != nil || alive {
+				return nil, &temporaryError{"worktree_in_use", "the runner's process group is still alive or cannot be inspected; stop its processes and retry"}
+			}
 		}
 	}
 	if err := rejectProcessesUsingWorktree(ctx, l.Path); err != nil {
@@ -126,7 +130,7 @@ func ReviewTemporaryRun(ctx context.Context, cfg *models.Config, file string, re
 		return temporarySkip(d, "path_unavailable", fmt.Sprintf("unreadable temporary lease: %v", err))
 	}
 	d.Lease = l
-	alive, err := temporaryProcessAlive(ctx, l.RunnerPID, l.RunnerCreateMS)
+	alive, err := temporaryProcessAlive(ctx, l.RunnerPID, l.RunnerIdentity)
 	if err != nil {
 		return temporarySkip(d, "worktree_in_use", "runner identity cannot be inspected")
 	}

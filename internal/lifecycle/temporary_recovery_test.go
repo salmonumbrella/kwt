@@ -2,8 +2,13 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"go.kenn.io/kit/daemon"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,7 +161,18 @@ func TestTemporaryRecoveryProcessIdentity(t *testing.T) {
 	require.NoError(t, l.Write(filepath.Dir(file)))
 	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, false)
 	require.Equal(t, "temporary_run_active", got.Reason, got.Message)
-	l.RunnerCreateMS++ // Same PID, different process incarnation.
+	// Change only the creation component, preserving the identity's scope.
+	identity := string(l.RunnerIdentity)
+	prefix, number, found := strings.Cut(identity, ":")
+	if found {
+		i := strings.LastIndex(identity, ":")
+		prefix, number = identity[:i+1], identity[i+1:]
+	} else {
+		prefix, number = "", identity
+	}
+	n, err := strconv.ParseUint(number, 10, 64)
+	require.NoError(t, err)
+	l.RunnerIdentity = daemon.ProcessIdentity(prefix + strconv.FormatUint(n+1, 10))
 	require.NoError(t, l.Write(filepath.Dir(file)))
 	got = ReviewTemporaryRun(t.Context(), &models.Config{}, file, false)
 	require.Equal(t, "dirty_worktree", got.Reason, got.Message)
@@ -274,4 +290,31 @@ func TestTemporaryRecoveryReplacedDirectory(t *testing.T) {
 	require.DirExists(t, l.Path)
 	require.DirExists(t, l.Path+".original")
 	require.FileExists(t, file)
+}
+
+func TestTemporaryRecoveryUnknownProcessIdentity(t *testing.T) {
+	file, l, _ := temporaryRecoveryFixture(t)
+	l.RunnerPID = int32(os.Getpid())
+	l.RunnerIdentity = "unrecognizable"
+	require.NoError(t, l.Write(filepath.Dir(file)))
+	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
+	require.DirExists(t, l.Path)
+	require.FileExists(t, file)
+}
+
+func TestTemporaryRecoveryUnknownChildWithoutGroup(t *testing.T) {
+	file, l, _ := temporaryRecoveryFixture(t)
+	l.State, l.RunnerPGID, l.ChildPID = "running", 0, 0
+	require.NoError(t, l.Write(filepath.Dir(file)))
+	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, false)
+	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
+	require.Contains(t, got.Message, "child identity is unknown")
+}
+
+func TestTemporaryReasonDoesNotMatchUnrelatedErrorText(t *testing.T) {
+	reason, _ := temporaryReason(fmt.Errorf("wrapped: %w", shared.ErrCreationInProgress))
+	require.Equal(t, "worktree_in_use", reason)
+	reason, _ = temporaryReason(errors.New("unrelated: worktree creation in progress"))
+	require.Equal(t, "path_unavailable", reason)
 }

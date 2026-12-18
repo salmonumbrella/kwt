@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/worktree"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 func runExecTemp(ctx context.Context, args *execArgs) error {
@@ -49,11 +50,9 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 	if err != nil {
 		return errors.Join(interrupted, err)
 	}
+	retained := false
 	defer func() {
-		if args.keep {
-			if err := checkout.MarkRetained(); err != nil {
-				fmt.Fprintln(os.Stderr, "record retained temporary checkout:", err)
-			}
+		if retained {
 			fmt.Fprintln(os.Stderr, "kept temporary checkout:", checkout.Path())
 			return
 		}
@@ -62,12 +61,21 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 		defer cancel()
 		if err := checkout.Discard(cleanup); err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			if markErr := checkout.MarkRetained(); markErr != nil {
-				fmt.Fprintln(os.Stderr, "record retained temporary checkout:", markErr)
+			var condition *shared.ConditionError
+			if errors.Is(err, worktree.ErrTemporaryAttached) || (errors.As(err, &condition) && condition.Reason == shared.ReasonHeadChanged) {
+				if markErr := checkout.MarkRetained(); markErr != nil {
+					fmt.Fprintln(os.Stderr, "record retained temporary checkout:", markErr)
+				}
 			}
 		}
 	}()
 
+	if args.keep {
+		if err := checkout.MarkRetained(); err != nil {
+			return fmt.Errorf("record retained temporary checkout: %w", err)
+		}
+		retained = true
+	}
 	if interrupted != nil {
 		return interrupted
 	}

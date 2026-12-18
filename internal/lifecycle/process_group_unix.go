@@ -20,5 +20,3 @@ func temporaryGroupAlive(pgid int) (bool, error) {
 	}
 	return false, err
 }
-
-const temporaryGroupSupported = true

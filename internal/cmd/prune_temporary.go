@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -31,6 +32,9 @@ func reviewTemporaryRuns(ctx context.Context, cfg *models.Config, remove bool) (
 	}
 	results := make([]lifecycle.TemporaryDecision, 0, len(entries))
 	for _, entry := range entries {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
 		runCtx := ctx
 		cancel := func() {}
 		if !remove {

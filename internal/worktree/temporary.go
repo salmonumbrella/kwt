@@ -9,11 +9,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/shirou/gopsutil/v4/process"
+	"go.kenn.io/kit/daemon"
 	managed "go.kenn.io/kit/git/managed"
 	"go.kenn.io/kwt/internal/git"
 	shared "go.kenn.io/kwt/worktree"
 )
+
+var ErrTemporaryAttached = errors.New("HEAD is no longer detached")
 
 // TemporaryCheckout retains the evidence needed to discard disposable writes.
 type TemporaryCheckout struct {
@@ -113,7 +115,7 @@ func (c *TemporaryCheckout) Discard(ctx context.Context) error {
 			return err
 		}
 		if !check.Entry.Detached {
-			return errors.New("HEAD is no longer detached")
+			return ErrTemporaryAttached
 		}
 		_, err = s.Rollback(ctx, c.result, managed.RollbackFreshOwned)
 		return err
@@ -142,18 +144,14 @@ func (c *TemporaryCheckout) SetState(state string, pgid int) error {
 }
 
 func (c *TemporaryCheckout) SetChild(ctx context.Context, pid int32) error {
-	p, err := process.NewProcessWithContext(ctx, pid)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	created, err := p.CreateTimeWithContext(ctx)
-	if err != nil {
-		return fmt.Errorf("inspect child identity: %w", err)
+	identity, ok := daemon.ReadProcessIdentity(int(pid))
+	if !ok {
+		return errors.New("child identity is unavailable")
 	}
-	if created <= 0 {
-		return errors.New("child creation time is unavailable")
-	}
-	c.lease.ChildPID, c.lease.ChildCreateMS = pid, created
+	c.lease.ChildPID, c.lease.ChildIdentity = pid, identity
 	return c.lease.Write(c.leaseDir)
 }
 

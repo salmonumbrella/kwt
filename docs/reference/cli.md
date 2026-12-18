@@ -1370,8 +1370,11 @@ kwt prune --temporary
 `$KWT_HOME/temporary-runs/`. It skips active processes, locked, attached, changed
 or dirty checkouts, including ignored files. It also skips retained runs and
 unknown identities. Review the reported path and reason before manual cleanup.
-This policy never deletes branches and does not accept `--force`. A surviving
-process in the runner’s shared process group may block recovery until it exits.
+This policy never deletes branches and does not accept `--force`. `doctor` and
+recovery check the recorded child, the runner's process group when the runner
+leads it (on Unix), and process working directories. They cannot detect a
+descendant that leaves that group and uses the checkout only through absolute
+paths. When the runner shares its caller's group, that group is not checked.
 
 `--expired` evaluates registered expiration times. An expired entry whose path
 is already absent reports `doctor_required` and points to `kwt doctor --fix`;

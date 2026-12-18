@@ -2,6 +2,7 @@ package worktree
 
 import (
 	"fmt"
+
 	"golang.org/x/sys/windows"
 )
 
@@ -14,7 +15,7 @@ func TemporaryDirectoryID(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer windows.CloseHandle(h)
+	defer func() { _ = windows.CloseHandle(h) }()
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
 		return "", err

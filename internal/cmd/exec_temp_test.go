@@ -234,3 +234,50 @@ func TestExecTempUnreadableCredentialPolicy(t *testing.T) {
 	require.Error(t, err, "%s", out)
 	require.Empty(t, out)
 }
+
+func TestExecTempKeepRecordedBeforeChild(t *testing.T) {
+	if os.Getenv("KWT_TEST_KEEP_CHILD") == "1" {
+		entries, err := os.ReadDir(filepath.Join(os.Getenv("KWT_HOME"), "temporary-runs"))
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		data, err := os.ReadFile(filepath.Join(os.Getenv("KWT_HOME"), "temporary-runs", entries[0].Name()))
+		require.NoError(t, err)
+		var lease struct {
+			Retained bool `json:"retained"`
+		}
+		require.NoError(t, json.Unmarshal(data, &lease))
+		require.True(t, lease.Retained, "keep intent must be durable before the child starts")
+		return
+	}
+	repo := newTUITestRepo(t)
+	c := tempExecCommand(t, repo, "--keep", "--", os.Args[0], "-test.run=^TestExecTempKeepRecordedBeforeChild$")
+	c.Env = append(c.Env, "KWT_TEST_KEEP_CHILD=1")
+	out, err := c.CombinedOutput()
+	require.NoError(t, err, string(out))
+}
+
+func TestExecTempDiscardFailureRemainsRecoverable(t *testing.T) {
+	if os.Getenv("KWT_TEST_PARENT_FILE") == "1" {
+		cwd, err := os.Getwd()
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(cwd), "leftover"), []byte("keep"), 0600))
+		return
+	}
+	repo := newTUITestRepo(t)
+	home := t.TempDir()
+	c := tempExecCommand(t, repo, "--", os.Args[0], "-test.run=^TestExecTempDiscardFailureRemainsRecoverable$")
+	c.Env = append(c.Env, "KWT_HOME="+home, "KWT_TEST_PARENT_FILE=1")
+	out, err := c.CombinedOutput()
+	require.NoError(t, err, string(out))
+	require.Contains(t, string(out), "left temporary directory")
+	entries, err := os.ReadDir(filepath.Join(home, "temporary-runs"))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	data, err := os.ReadFile(filepath.Join(home, "temporary-runs", entries[0].Name()))
+	require.NoError(t, err)
+	var lease struct {
+		Retained bool `json:"retained"`
+	}
+	require.NoError(t, json.Unmarshal(data, &lease))
+	require.False(t, lease.Retained, "cleanup failure must remain visible for retry")
+}
