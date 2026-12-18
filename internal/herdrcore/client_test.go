@@ -1073,6 +1073,37 @@ func TestInterruptOutcomesAndDisconnect(t *testing.T) {
 	}
 }
 
+func TestInterruptReplyValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, outcome string
+		valid              bool
+	}{
+		{"control c", "ctrl+c", "exited", true},
+		{"unknown key", "future_key", "stopped", false},
+		{"unknown outcome", "esc", "future_outcome", false},
+		{"empty key", "", "stopped", false},
+		{"empty outcome", "esc", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			fake.Add(Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true"}})
+			fake.interruptReply = map[string]any{"key": tc.key, "outcome": tc.outcome}
+			client, _ := standaloneClient(t, fake)
+			result, err := client.Interrupt(t.Context(), "t7", 5)
+			if tc.valid {
+				if err != nil || result == nil || result.Key != tc.key || result.Outcome != tc.outcome {
+					t.Fatalf("result %+v, %v", result, err)
+				}
+			} else if result != nil || err == nil || !strings.Contains(err.Error(), "interrupt outcome unknown; inspect the terminal before retrying") {
+				t.Fatalf("expected uncertain outcome, got %+v, %v", result, err)
+			}
+			if fake.Calls("terminal.interrupt") != 1 {
+				t.Fatal("expected exactly one interrupt")
+			}
+		})
+	}
+}
+
 func TestInterruptRejectsUnsafeTargets(t *testing.T) {
 	for _, tc := range []struct {
 		name, address string

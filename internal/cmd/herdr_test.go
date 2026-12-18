@@ -693,3 +693,47 @@ func TestHerdrInterrupt(t *testing.T) {
 	assert.Equal(t, "t7", f.interruptAddress)
 	assert.Equal(t, float64(5), f.interruptTimeout)
 }
+
+func TestHerdrInterruptTextAndError(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	for _, failure := range []error{nil, errors.New("Core unavailable")} {
+		f := &fakeHerdrClient{err: failure}
+		cmd := newHerdrCommand(f)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetContext(t.Context())
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs([]string{"interrupt", "t7"})
+		err := cmd.Execute()
+		if failure != nil {
+			require.ErrorIs(t, err, failure)
+			assert.Empty(t, out.String())
+		} else {
+			require.NoError(t, err)
+			assert.Equal(t, "Core terminal t7: still_working (esc)\n", out.String())
+		}
+		assert.Equal(t, "t7", f.interruptAddress)
+	}
+}
+
+func TestHerdrInterruptOutputFailure(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	for _, jsonOutput := range []bool{false, true} {
+		t.Run(fmt.Sprintf("json=%t", jsonOutput), func(t *testing.T) {
+			failure := errors.New("output failed")
+			cmd := newHerdrCommand(&fakeHerdrClient{})
+			cmd.SetOut(sendFailWriter{err: failure})
+			cmd.SetContext(t.Context())
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			args := []string{"interrupt", "t7"}
+			if jsonOutput {
+				args = append(args, "--json")
+			}
+			cmd.SetArgs(args)
+			err := cmd.Execute()
+			require.ErrorIs(t, err, failure)
+			assert.Contains(t, err.Error(), "interrupt completed, but displaying the result failed")
+			assert.Contains(t, err.Error(), "inspect the terminal before retrying")
+		})
+	}
+}

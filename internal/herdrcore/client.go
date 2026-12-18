@@ -536,8 +536,9 @@ func (c *Client) Interrupt(ctx context.Context, address string, timeout float64)
 			}
 			return fmt.Errorf("interrupt outcome unknown; inspect the terminal before retrying: %w", err)
 		}
-		if result.Key == "" || result.Outcome == "" {
-			return fmt.Errorf("interrupt outcome unknown; inspect the terminal before retrying: invalid Core reply")
+		if (result.Key != "esc" && result.Key != "ctrl+c") ||
+			(result.Outcome != "stopped" && result.Outcome != "exited" && result.Outcome != "still_working" && result.Outcome != "unknown") {
+			return fmt.Errorf("interrupt outcome unknown; inspect the terminal before retrying: unrecognized Core reply")
 		}
 		return nil
 	})
