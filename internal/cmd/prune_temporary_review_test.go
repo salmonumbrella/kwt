@@ -144,6 +144,8 @@ func TestTemporaryDoctorUnreadableLeaseRemediation(t *testing.T) {
 	require.Equal(t, file, finding.Evidence["lease_file"])
 	require.Contains(t, finding.Remediation, file)
 	require.Contains(t, finding.Remediation, "delete")
+	require.Contains(t, finding.Remediation, "lease file is corrupt")
+	require.NotContains(t, finding.Remediation, "lease is unreadable")
 	require.NotContains(t, finding.Message, ": unreadable")
 }
 

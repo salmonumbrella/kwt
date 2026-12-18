@@ -67,7 +67,7 @@ func temporaryRemediation(d lifecycle.TemporaryDecision) string {
 	case "temporary_creation_incomplete":
 		return "Inspect the checkout and registration; once the checkout is confirmed gone, use git worktree prune and retry."
 	case "path_unavailable":
-		return "If the repository or checkout is confirmed gone, or the lease is unreadable, delete the lease file " + d.File + "; otherwise inspect the checkout and its Git registration before removing it by hand."
+		return "If the repository or checkout is confirmed gone, or the lease file is corrupt, delete the lease file " + d.File + "; otherwise inspect the checkout and its Git registration before removing it by hand."
 	case "generation_changed", "head_changed", "registration_changed":
 		return "Inspect the checkout and its Git registration before removing it by hand."
 	}

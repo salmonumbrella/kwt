@@ -44,15 +44,25 @@ func TemporaryLeaseDir() (string, error) {
 }
 
 func (l TemporaryLease) Validate() error {
-	if l.Version != 1 || shared.ValidateWorktreeGeneration(l.RunID) != nil || !filepath.IsAbs(l.CommonDir) || !filepath.IsAbs(l.Path) || filepath.Base(l.Path) != "checkout" || !strings.HasPrefix(filepath.Base(filepath.Dir(l.Path)), "kwt-exec-") || l.Head == "" || l.RunnerPID <= 0 || l.RunnerIdentity == "" {
+	if l.Version != 1 {
+		return fmt.Errorf("unsupported temporary lease version %d; this kwt reads version 1, upgrade kwt", l.Version)
+	}
+	if l.malformed() {
 		return errors.New("invalid temporary run lease")
 	}
+	return l.validateState()
+}
+
+func (l TemporaryLease) malformed() bool {
+	return shared.ValidateWorktreeGeneration(l.RunID) != nil || !filepath.IsAbs(l.CommonDir) || !filepath.IsAbs(l.Path) || filepath.Base(l.Path) != "checkout" || !strings.HasPrefix(filepath.Base(filepath.Dir(l.Path)), "kwt-exec-") || l.Head == "" || l.RunnerPID <= 0 || l.RunnerIdentity == ""
+}
+
+func (l TemporaryLease) validateState() error {
 	switch l.State {
 	case "creating", "ready", "running", "exited":
-	default:
-		return errors.New("invalid temporary run state")
+		return nil
 	}
-	return nil
+	return errors.New("invalid temporary run state")
 }
 
 func (l TemporaryLease) Write(dir string) error {
