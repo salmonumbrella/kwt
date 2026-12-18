@@ -19,25 +19,32 @@ import (
 )
 
 type fakeHerdrClient struct {
-	sessions      []herdrcore.Terminal
-	opts          herdrcore.RunOptions
-	listUnmanaged bool
-	attached      string
-	attachErr     error
-	killed        []string
-	stopped       []string
-	gets          []string
-	recordCalls   []string
-	removed       []string
-	renameAddress string
-	renameID      string
-	err           error
-	watch         func(context.Context, bool, bool, func([]herdrcore.Terminal) error) error
-	readResult    *herdrcore.Read
-	readCalls     int
-	readLines     int
-	sendCalls     [][3]string
-	sendResult    *herdrcore.SendResult
+	sessions         []herdrcore.Terminal
+	opts             herdrcore.RunOptions
+	listUnmanaged    bool
+	attached         string
+	attachErr        error
+	killed           []string
+	stopped          []string
+	gets             []string
+	recordCalls      []string
+	removed          []string
+	renameAddress    string
+	renameID         string
+	err              error
+	watch            func(context.Context, bool, bool, func([]herdrcore.Terminal) error) error
+	readResult       *herdrcore.Read
+	readCalls        int
+	readLines        int
+	interruptAddress string
+	interruptTimeout float64
+	sendCalls        [][3]string
+	sendResult       *herdrcore.SendResult
+}
+
+func (f *fakeHerdrClient) Interrupt(_ context.Context, address string, timeout float64) (*herdrcore.InterruptResult, error) {
+	f.interruptAddress, f.interruptTimeout = address, timeout
+	return &herdrcore.InterruptResult{Address: address, Key: "esc", Outcome: "still_working"}, f.err
 }
 
 func (f *fakeHerdrClient) Send(_ context.Context, address, expected, message string) (*herdrcore.SendResult, error) {
@@ -671,4 +678,18 @@ func TestHerdrSendOutputFailure(t *testing.T) {
 			assert.Contains(t, err.Error(), "inspect the terminal before retrying")
 		})
 	}
+}
+
+func TestHerdrInterrupt(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	f := &fakeHerdrClient{}
+	cmd := newHerdrCommand(f)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetContext(t.Context())
+	cmd.SetArgs([]string{"interrupt", "t7", "--timeout", "5", "--json"})
+	require.NoError(t, cmd.Execute())
+	assert.JSONEq(t, `{"address":"t7","key":"esc","outcome":"still_working"}`, out.String())
+	assert.Equal(t, "t7", f.interruptAddress)
+	assert.Equal(t, float64(5), f.interruptTimeout)
 }

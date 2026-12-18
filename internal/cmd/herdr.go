@@ -28,6 +28,7 @@ type herdrClient interface {
 	Attach(context.Context, string) error
 	Read(context.Context, string, int) (*herdrcore.Read, error)
 	Send(context.Context, string, string, string) (*herdrcore.SendResult, error)
+	Interrupt(context.Context, string, float64) (*herdrcore.InterruptResult, error)
 	Kill(context.Context, string) error
 	Stop(context.Context, string) (*herdrcore.Terminal, bool, error)
 	Remove(context.Context, string) error
@@ -39,8 +40,8 @@ func init() { rootCmd.AddCommand(newHerdrCommand(herdrcore.NewClient())) }
 func newHerdrCommand(client herdrClient) *cobra.Command {
 	parent := &cobra.Command{
 		Use: "herdr", Short: "Manage Herdr Core terminals for long-running commands",
-		Long: `Run, list, read, send to, attach to, stop, and rename local Herdr Core terminals.
-Listing can include terminals kwt did not start; read, send, attach, stop, rm, kill, and rename act only on kwt-managed terminals.
+		Long: `Run, list, read, send to, interrupt, attach to, stop, and rename local Herdr Core terminals.
+Listing can include terminals kwt did not start; read, send, interrupt, attach, stop, rm, kill, and rename act only on kwt-managed terminals.
 Requires hc (Herdr Core), separate from the older herdr multiplexer.
 Terminals outlive kwt. Finished commands retain Core's history by default.
 Workspace commands use workspace.backend; tmux remains the default.`,
@@ -48,6 +49,7 @@ Workspace commands use workspace.backend; tmux remains the default.`,
   kwt herdr list --all --json
   kwt herdr read t7 --lines 80
   kwt herdr send t7 --if idle -- 'Review the parser tests'
+  kwt herdr interrupt t7 --timeout 5 --json
   kwt herdr attach dev
   kwt herdr attach --pattern t7
   kwt herdr stop t7
@@ -55,8 +57,35 @@ Workspace commands use workspace.backend; tmux remains the default.`,
   kwt herdr kill dev
   kwt herdr rename t7 -- api`,
 	}
-	parent.AddCommand(newHerdrRunCommand(client), newHerdrListCommand(client), newHerdrReadCommand(client), newHerdrSendCommand(client), newHerdrAttachCommand(client), newHerdrKillCommand(client), newHerdrRecordCommand(client, "stop"), newHerdrRecordCommand(client, "rm"), newHerdrRenameCommand(client), newHerdrHelperCommand())
+	parent.AddCommand(newHerdrRunCommand(client), newHerdrListCommand(client), newHerdrReadCommand(client), newHerdrSendCommand(client), newHerdrInterruptCommand(client), newHerdrAttachCommand(client), newHerdrKillCommand(client), newHerdrRecordCommand(client, "stop"), newHerdrRecordCommand(client, "rm"), newHerdrRenameCommand(client), newHerdrHelperCommand())
 	return parent
+}
+
+func newHerdrInterruptCommand(client herdrClient) *cobra.Command {
+	var timeout float64
+	var asJSON bool
+	command := &cobra.Command{
+		Use: "interrupt <address>", Short: "Interrupt the current turn without killing the session", Args: cobra.ExactArgs(1),
+		Long: "Ask Core to press the stop key once and observe the effect. The program may exit.",
+		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+			result, err := client.Interrupt(commandContext(cmd), args[0], timeout)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				err = json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+			} else {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Core terminal %s: %s (%s)\n", result.Address, result.Outcome, result.Key)
+			}
+			if err != nil {
+				return fmt.Errorf("interrupt completed, but displaying the result failed; inspect the terminal before retrying: %w", err)
+			}
+			return nil
+		}),
+	}
+	command.Flags().Float64Var(&timeout, "timeout", 10, "Seconds to observe the effect")
+	command.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
+	return command
 }
 
 func newHerdrSendCommand(client herdrClient) *cobra.Command {

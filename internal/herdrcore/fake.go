@@ -27,27 +27,30 @@ type TestingT interface {
 // FakeCore is an in-memory Herdr Core for kwt's tests. It serves the RPC
 // methods kwt uses on a Unix socket, with Core's naming and removal rules.
 type FakeCore struct {
-	dropKill    atomic.Bool
-	killReply   string
-	dropRead    atomic.Bool
-	dropSend    atomic.Bool
-	sendReply   any
-	sendParams  []json.RawMessage
-	mu          sync.Mutex
-	socket      string
-	listener    net.Listener
-	terminals   []Terminal
-	next        int
-	calls       map[string]int
-	listAllArgs []bool
-	failures    map[string]*RPCError
-	sent        []string
-	subs        map[net.Conn]struct{}
-	beforeList  func(call int)
-	reads       map[string]Read
-	aliases     map[string]string
-	readLines   []int
-	wg          sync.WaitGroup
+	dropInterrupt   atomic.Bool
+	interruptReply  any
+	interruptParams []json.RawMessage
+	dropKill        atomic.Bool
+	killReply       string
+	dropRead        atomic.Bool
+	dropSend        atomic.Bool
+	sendReply       any
+	sendParams      []json.RawMessage
+	mu              sync.Mutex
+	socket          string
+	listener        net.Listener
+	terminals       []Terminal
+	next            int
+	calls           map[string]int
+	listAllArgs     []bool
+	failures        map[string]*RPCError
+	sent            []string
+	subs            map[net.Conn]struct{}
+	beforeList      func(call int)
+	reads           map[string]Read
+	aliases         map[string]string
+	readLines       []int
+	wg              sync.WaitGroup
 }
 
 // SetRead sets the screen returned for an address.
@@ -267,12 +270,16 @@ func (f *FakeCore) serve(connection net.Conn) {
 			return
 		}
 		result, failure := f.handle(request.Method, request.Params)
-		if (request.Method == "terminal.kill" && f.dropKill.Load()) || (request.Method == "terminal.read" && f.dropRead.Load()) || (request.Method == "terminal.send" && f.dropSend.Load()) {
+		if (request.Method == "terminal.interrupt" && f.dropInterrupt.Load()) || (request.Method == "terminal.kill" && f.dropKill.Load()) || (request.Method == "terminal.read" && f.dropRead.Load()) || (request.Method == "terminal.send" && f.dropSend.Load()) {
 			return
 		}
 		reply := map[string]any{"jsonrpc": "2.0", "id": request.ID}
 		if failure != nil {
-			reply["error"] = map[string]any{"code": -32000, "message": failure.Message, "data": map[string]string{"kind": failure.Kind, "hint": failure.Hint}}
+			code := failure.Code
+			if code == 0 {
+				code = -32000
+			}
+			reply["error"] = map[string]any{"code": code, "message": failure.Message, "data": map[string]string{"kind": failure.Kind, "hint": failure.Hint}}
 		} else {
 			reply["result"] = result
 		}
@@ -298,6 +305,9 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls[method]++
+	if method == "terminal.interrupt" {
+		f.interruptParams = append(f.interruptParams, slices.Clone(raw))
+	}
 	if method == "terminal.send" {
 		f.sendParams = append(f.sendParams, slices.Clone(raw))
 	}
@@ -368,6 +378,11 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 			return nil, &RPCError{Message: fmt.Sprintf("a live terminal is already named %q", params.Name), Kind: "name_taken"}
 		}
 		return f.add(Terminal{Name: params.Name, Labels: params.Labels, Argv: params.Argv, Directory: params.Cwd, Keep: params.Keep}), nil
+	case "terminal.interrupt":
+		if f.find(params.Terminal) == nil {
+			return nil, notFound
+		}
+		return f.interruptReply, nil
 	case "terminal.send":
 		if f.find(params.Terminal) == nil {
 			return nil, notFound

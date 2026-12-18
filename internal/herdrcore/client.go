@@ -8,11 +8,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"go.kenn.io/kwt/internal/credentials"
@@ -483,6 +485,59 @@ func (c *Client) Send(ctx context.Context, address, expected, message string) (*
 				return fmt.Errorf("Core rejected delivery (%s)", failure.Kind)
 			}
 			return fmt.Errorf("delivery may have occurred; inspect the terminal before retrying")
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	result.Address = address
+	return &result, nil
+}
+
+// InterruptResult describes the single key Core sent and its observation.
+type InterruptResult struct {
+	Address string `json:"address"`
+	Key     string `json:"key"`
+	Outcome string `json:"outcome"`
+}
+
+// Interrupt asks Core to press one stop key without escalating to a kill.
+func (c *Client) Interrupt(ctx context.Context, address string, timeout float64) (*InterruptResult, error) {
+	if !IsAddress(address) {
+		return nil, fmt.Errorf("a local Core terminal address is required")
+	}
+	if math.IsNaN(timeout) || math.IsInf(timeout, 0) || timeout < 0 || timeout > float64((time.Duration(1<<63-1)-5*time.Second)/time.Second) {
+		return nil, fmt.Errorf("timeout must be a non-negative number of seconds")
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout*float64(time.Second))+5*time.Second)
+	defer cancel()
+	var result InterruptResult
+	err := c.do(ctx, nil, func(s *session) error {
+		terminal, err := getManaged(ctx, s, address)
+		if err != nil {
+			return err
+		}
+		if ReservedContext(terminal.Context()) {
+			return fmt.Errorf("workspace terminals cannot be interrupted with kwt herdr interrupt")
+		}
+		if err := terminal.checkLaunch(); err != nil {
+			return err
+		}
+		if terminal.State != "live" {
+			return fmt.Errorf("terminal is not live")
+		}
+		if err := s.call(ctx, "terminal.interrupt", map[string]any{"terminal": address, "timeout": timeout}, &result); err != nil {
+			if failure, ok := errors.AsType[*RPCError](err); ok {
+				if failure.Code == -32601 || failure.Kind == "method_not_found" {
+					return fmt.Errorf("Core does not support terminal.interrupt: %w", err)
+				}
+				return err
+			}
+			return fmt.Errorf("interrupt outcome unknown; inspect the terminal before retrying: %w", err)
+		}
+		if result.Key == "" || result.Outcome == "" {
+			return fmt.Errorf("interrupt outcome unknown; inspect the terminal before retrying: invalid Core reply")
 		}
 		return nil
 	})
