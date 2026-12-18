@@ -80,10 +80,6 @@ func newCheckpointCommand() *cobra.Command {
 		if jsonOutput {
 			return output(cmd, items)
 		}
-		if len(items) == 0 {
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), "No checkpoints")
-			return err
-		}
 		for _, item := range items {
 			printCheckpoint(cmd, item)
 		}
@@ -101,9 +97,6 @@ func newCheckpointCommand() *cobra.Command {
 		root, checkErr := handoffRoot(commandContext(cmd))
 		if checkErr == nil {
 			checkErr = item.Handoff.Check(commandContext(cmd), root)
-		}
-		if err := commandContext(cmd).Err(); err != nil {
-			return err
 		}
 		item.Check = "ok"
 		if checkErr != nil {

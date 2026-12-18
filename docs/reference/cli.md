@@ -688,9 +688,6 @@ publish the bundle path, patch content, or omitted untracked file names.
 
 `kwt checkpoint list` lists checkpoints newest first, `kwt checkpoint show ID` checks whether the current checkout can use one (and also shows metadata outside a checkout), and `kwt checkpoint drop ID` deletes it. Times are file modification times, so copying a file can change its displayed time. An interrupted save can leave a `save-*.tmp` file in the store; it can be deleted by hand.
 
-Listing reads and checksums every checkpoint, so its time and memory use grow
-with the total size of the saved patches.
-
 To start several agents from the same saved edits, copy the path printed by
 `kwt checkpoint show ID` and import it once per new branch:
 

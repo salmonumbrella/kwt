@@ -57,9 +57,6 @@ func saveCheckpoint(ctx context.Context, root, dir, label string, verify func() 
 			return nil, err
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	b.Label, b.Untracked = label, len(omitted)
 	f, err := safefileio.CreatePrivateTemp(dir, "save-*.tmp")
 	if err != nil {
@@ -78,9 +75,6 @@ func saveCheckpoint(ctx context.Context, root, dir, label string, verify func() 
 	if err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	id := strings.ToLower(rand.Text())
 	target := filepath.Join(dir, id+".kwt")
 	if err := os.Rename(tmp, target); err != nil {
@@ -95,9 +89,6 @@ func saveCheckpoint(ctx context.Context, root, dir, label string, verify func() 
 
 func ListCheckpoints(dir string) ([]Checkpoint, error) {
 	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return []Checkpoint{}, nil
-	}
 	if err != nil {
 		return nil, err
 	}
