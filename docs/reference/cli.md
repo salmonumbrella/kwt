@@ -720,6 +720,8 @@ attribute files, and named drivers other than Git's built-ins. It refuses any
 `merge.renameLimit`, `diff.renameLimit`, `merge.conflictStyle`, and
 `diff.algorithm` into the merge. This is not the `git merge` porcelain; other
 settings or future Git versions may behave differently.
+If a target attribute file needed for a changed path is missing locally, the
+preview returns `unable` instead of treating that file as absent.
 
 If creation fails after it starts, kwt rolls it back when it can establish
 ownership and unchanged state. Otherwise it keeps what remains and prints

@@ -261,6 +261,9 @@ func checkMergeAttributes(ctx context.Context, g *git.Git, env map[string]string
 		paths = append(paths, name)
 	}
 	sort.Strings(paths)
+	if err := checkLocalMergeAttributes(ctx, g, env, target, paths); err != nil {
+		return err
+	}
 	input := []byte(strings.Join(paths, "\x00") + "\x00")
 	args := []string{"--attr-source=" + target, "check-attr", "-z", "--stdin", "merge"}
 	private, err := handoffOutput(ctx, g, bytes.NewReader(input), env, args...)
@@ -301,6 +304,60 @@ func checkMergeAttributes(ctx context.Context, g *git.Git, env map[string]string
 		v := a[name]
 		if v != b[name] || (v != "unspecified" && v != "set" && v != "unset" && v != "text" && v != "binary" && v != "union") {
 			return &unsupportedAttributes{name}
+		}
+	}
+	return nil
+}
+
+// Git's attribute lookup can silently ignore a missing promisor blob. Verify
+// the target's relevant attribute blobs before interpreting its answers.
+func checkLocalMergeAttributes(ctx context.Context, g *git.Git, env map[string]string, target string, paths []string) error {
+	wanted := map[string]bool{".gitattributes": true}
+	for _, name := range paths {
+		for i := strings.IndexByte(name, '/'); i >= 0; {
+			wanted[name[:i]+"/.gitattributes"] = true
+			next := strings.IndexByte(name[i+1:], '/')
+			if next < 0 {
+				break
+			}
+			i += next + 1
+		}
+	}
+	raw, err := handoffOutput(ctx, g, nil, env, "ls-tree", "-r", "-z", target)
+	if err != nil {
+		return err
+	}
+	if len(raw) > 0 && raw[len(raw)-1] != 0 {
+		return errors.New("malformed attribute tree listing")
+	}
+	var ids []string
+	for _, record := range bytes.Split(raw, []byte{0}) {
+		if len(record) == 0 {
+			continue
+		}
+		meta, name, ok := bytes.Cut(record, []byte{'\t'})
+		fields := strings.Fields(string(meta))
+		if !ok || len(fields) != 3 {
+			return errors.New("malformed attribute tree record")
+		}
+		if wanted[string(name)] && fields[1] == "blob" && (fields[0] == "100644" || fields[0] == "100755") {
+			ids = append(ids, fields[2])
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	checked, err := handoffOutput(ctx, g, strings.NewReader(strings.Join(ids, "\n")+"\n"), env, "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(checked), "\n")
+	if len(lines) != len(ids)+1 || lines[len(lines)-1] != "" {
+		return errors.New("malformed attribute object listing")
+	}
+	for i, id := range ids {
+		if lines[i] != id+" blob" {
+			return errors.New("target merge attributes are not available locally")
 		}
 	}
 	return nil
