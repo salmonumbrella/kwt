@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -95,6 +96,9 @@ func TestTemporaryRecoveryRefusals(t *testing.T) {
 			}
 			got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 			require.Equal(t, tc.reason, got.Reason, got.Message)
+			if tc.reason == "dirty_worktree" {
+				require.NotContains(t, got.Message, tc.reason)
+			}
 			require.DirExists(t, l.Path)
 			require.FileExists(t, file)
 		})
@@ -252,6 +256,17 @@ func TestTemporaryRecoveryInvalidLeasePreservesCheckout(t *testing.T) {
 	after, err := sharedRepo.ObserveRegistration(t.Context(), l.Path, appworktree.TemporaryIdentityFile)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
+
+	// A lease from a newer kwt is refused by version, not described as unreadable.
+	l.Version = 2
+	newer, err := json.Marshal(l)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(file, newer, 0600))
+	got = reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	require.Equal(t, "path_unavailable", got.Reason, got.Message)
+	require.Contains(t, got.Message, "unsupported temporary lease version 2; this kwt reads version 1, upgrade kwt")
+	require.NotContains(t, got.Message, "unreadable")
+	require.DirExists(t, l.Path)
 }
 
 func TestTemporaryRecoveryGenerationChangedMarker(t *testing.T) {

@@ -73,12 +73,19 @@ func temporaryReason(err error) (string, string) {
 		if cond.Reason == shared.ReasonBranchChanged {
 			return "temporary_checkout_attached", "temporary checkout is now attached to a branch"
 		}
-		return string(cond.Reason), err.Error()
+		return string(cond.Reason), temporaryConditionMessage(cond)
 	case errors.Is(err, shared.ErrWorktreeNotFound):
 		return "generation_changed", err.Error()
 	default:
 		return "path_unavailable", err.Error()
 	}
+}
+
+func temporaryConditionMessage(cond *shared.ConditionError) string {
+	if cond.Reason == shared.ReasonDirty {
+		return "temporary checkout has uncommitted or ignored files; save or remove them by hand"
+	}
+	return cond.Error()
 }
 
 func temporaryRequest(l appworktree.TemporaryLease) shared.RemovalRequest {
@@ -234,7 +241,7 @@ func (r *TemporaryReviewer) ReviewTemporaryRun(ctx context.Context, cfg *models.
 	d := TemporaryDecision{File: file}
 	l, err := appworktree.ReadTemporaryLease(file)
 	if err != nil {
-		return temporarySkip(d, "path_unavailable", fmt.Sprintf("unreadable temporary lease: %v", err))
+		return temporarySkip(d, "path_unavailable", fmt.Sprintf("temporary lease: %v", err))
 	}
 	d.Lease = l
 	alive, err := temporaryProcessAlive(ctx, l.RunnerPID, l.RunnerIdentity)
