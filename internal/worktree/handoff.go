@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"go.kenn.io/kwt/internal/git"
@@ -434,12 +435,8 @@ func (b *Handoff) stagedDelta(ctx context.Context, g *git.Git, root string) ([]b
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(index)
-	if err != nil {
-		return nil, err
-	}
 	privateIndex := filepath.Join(dir, "index")
-	if err := os.WriteFile(privateIndex, data, 0600); err != nil {
+	if err := copyRacyIndex(index, privateIndex); err != nil {
 		return nil, err
 	}
 	objects, err := gitPath(g, root, "objects")
@@ -455,6 +452,23 @@ func (b *Handoff) stagedDelta(ctx context.Context, g *git.Git, root string) ([]b
 		return nil, handoffCommandError(ctx, err, "cannot inspect checkpoint worktree")
 	}
 	return handoffOutput(ctx, g, nil, env, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", b.Base, "--")
+}
+
+// copyRacyIndex copies an index so that Git rehashes every entry. Git trusts an
+// entry whose size and mtime seconds match the file, unless the entry is not
+// older than the index file. An edit that keeps its size within the second of
+// the checkout would otherwise pass for unchanged, so the copy gets the oldest
+// mtime Git honors: a timestamp of zero turns the check off.
+func copyRacyIndex(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(dst, data, 0600); err != nil {
+		return err
+	}
+	epoch := time.Unix(1, 0)
+	return os.Chtimes(dst, epoch, epoch)
 }
 
 // scopeRaw keeps the raw records for the named paths. An empty set keeps

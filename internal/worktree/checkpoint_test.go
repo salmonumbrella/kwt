@@ -695,3 +695,28 @@ func TestCheckpointVerifyCRLF(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, saved, got)
 }
+
+func TestCheckpointVerifySeesEditWithUnchangedStat(t *testing.T) {
+	repo, dir := checkpointFixture(t)
+	// Ignore the stat fields that an apply cannot keep identical.
+	require.NoError(t, repo.run("config", "core.checkStat", "minimal"))
+	require.NoError(t, repo.run("config", "core.trustCtime", "false"))
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "README.md"), []byte("# Test Repositorz\n"), 0o644))
+	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "same-size", nil)
+	require.NoError(t, err)
+	expected, err := item.CheckFork(t.Context(), repo.Path)
+	require.NoError(t, err)
+	target := filepath.Join(t.TempDir(), "target")
+	require.NoError(t, repo.run("worktree", "add", "-b", "same-stat-target", target))
+	// Give the checkout an old mtime recorded in its index, as one made in an
+	// earlier second would have. A same-size edit that keeps that mtime then
+	// matches Git's cached stat, as it does where files have no inode.
+	readme := filepath.Join(target, "README.md")
+	old := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(readme, old, old))
+	_, err = git.NewOffline(t.Context(), target, nil).RunCommand("update-index", "--refresh")
+	require.NoError(t, err)
+	require.NoError(t, item.Apply(t.Context(), target))
+	require.NoError(t, os.Chtimes(readme, old, old))
+	require.NoError(t, item.Verify(t.Context(), target, expected))
+}
