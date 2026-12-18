@@ -480,14 +480,7 @@ func (c *Client) Send(ctx context.Context, address, expected, message string) (*
 		err = s.call(ctx, "terminal.send", map[string]string{"terminal": address, "text": message, "if": expected}, &result)
 		if err != nil {
 			if failure, ok := errors.AsType[*RPCError](err); ok {
-				switch failure.Kind {
-				case "invalid_params":
-					return fmt.Errorf("Core rejected the idle guard; check your Core version")
-				case "blocked", "status_mismatch", "not_found", "finished", "cancelled":
-					return fmt.Errorf("Core rejected delivery (%s)", failure.Kind)
-				default:
-					return fmt.Errorf("Core rejected delivery (code %d)", failure.Code)
-				}
+				return fmt.Errorf("Core rejected delivery (%s)", failure.Kind)
 			}
 			return fmt.Errorf("delivery may have occurred; inspect the terminal before retrying")
 		}

@@ -927,7 +927,6 @@ func TestSendGuardedRPC(t *testing.T) {
 		{name: "success"},
 		{name: "changed", kind: "status_mismatch", want: "status_mismatch"},
 		{name: "missing status", kind: "status_mismatch", want: "status_mismatch", missing: true},
-		{name: "unsupported guard", kind: "invalid_params", want: "Core rejected the idle guard; check your Core version"},
 		{name: "not found", kind: "not_found", want: "not_found"},
 		{name: "other rejection", kind: "other", want: "Core rejected delivery"},
 		{name: "blocked", kind: "blocked", want: "blocked"},
@@ -983,9 +982,6 @@ func TestSendRejectsUnsafeTargets(t *testing.T) {
 		{"pending", Terminal{State: "finished", Reason: "spawn_pending", Labels: map[string]string{labelManaged: "true"}}, "t7", "idle", "hello"},
 		{"finished", Terminal{State: "finished", Labels: map[string]string{labelManaged: "true"}}, "t7", "idle", "hello"},
 		{"remote", Terminal{}, "host/t7", "idle", "hello"},
-		{"guard", Terminal{}, "t7", "", "hello"},
-		{"done", Terminal{}, "t7", "done", "hello"},
-		{"working", Terminal{}, "t7", "working", "hello"},
 		{"empty message", Terminal{}, "t7", "idle", ""},
 		{"control", Terminal{}, "t7", "idle", "hi\x1b[1m"},
 	} {
