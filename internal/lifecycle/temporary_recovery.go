@@ -96,7 +96,7 @@ func temporaryOwnership(ctx context.Context, l appworktree.TemporaryLease) error
 	if l.RunnerPGID != 0 {
 		groupAlive, err := temporaryGroupAlive(l.RunnerPGID)
 		if err != nil || groupAlive {
-			return &temporaryError{"worktree_in_use", "the runner's process group is still alive or cannot be inspected; stop its processes and retry"}
+			return &temporaryError{"worktree_in_use", fmt.Sprintf("process group %d is still alive or cannot be inspected; it may include the invoking shell; stop its processes and retry", l.RunnerPGID)}
 		}
 	}
 	return nil
@@ -106,6 +106,23 @@ func temporaryDirectoryUnchanged(l appworktree.TemporaryLease) error {
 	id, err := appworktree.TemporaryDirectoryID(l.Path)
 	if err != nil || id == "" || id != l.DirectoryID {
 		return errors.New("checkout directory identity changed or is unavailable")
+	}
+	return nil
+}
+
+// temporaryCheckoutUnchanged also refuses index flags, which hide tracked edits from Git status.
+func temporaryCheckoutUnchanged(ctx context.Context, l appworktree.TemporaryLease) error {
+	if err := temporaryDirectoryUnchanged(l); err != nil {
+		return err
+	}
+	out, err := git.NewWithContext(ctx, l.Path).RunWithContext(ctx, "ls-files", "-v", "-z")
+	if err != nil {
+		return err
+	}
+	for record := range strings.SplitSeq(out, "\x00") {
+		if record != "" && record[0] != 'H' {
+			return &shared.ConditionError{Reason: shared.ReasonDirty, Path: l.Path}
+		}
 	}
 	return nil
 }
@@ -123,7 +140,7 @@ func temporaryGuards(ctx context.Context, l appworktree.TemporaryLease, cfg *mod
 
 // temporaryChecks previews removal; the removal claim relies on Scope.Remove's own inspection.
 func temporaryChecks(ctx context.Context, l appworktree.TemporaryLease, inspect func(shared.RemovalRequest) (shared.RemovalCheck, error), cfg *models.Config, checkProcesses func(context.Context, string) error) (func() error, error) {
-	if err := temporaryDirectoryUnchanged(l); err != nil {
+	if err := temporaryCheckoutUnchanged(ctx, l); err != nil {
 		return nil, err
 	}
 	check, err := inspect(temporaryRequest(l))
@@ -136,22 +153,34 @@ func temporaryChecks(ctx context.Context, l appworktree.TemporaryLease, inspect 
 	return temporaryGuards(ctx, l, cfg, checkProcesses)
 }
 
-// removeTemporaryCheckout removes the checkout, rechecking directory identity and
-// processes under the removal claim.
-func removeTemporaryCheckout(ctx context.Context, s *shared.Scope, l appworktree.TemporaryLease, cfg *models.Config) (func() error, error) {
-	var cleanup func() error
-	req := temporaryRequest(l)
-	req.Claim = func(_ context.Context, _ func() error, removeWorktree func() (shared.RemovalResult, error)) (bool, error) {
-		if err := temporaryDirectoryUnchanged(l); err != nil {
+// temporaryPartialRemoval cleans Core after Git dropped the registration but files remain.
+func temporaryPartialRemoval(cleanup func() error, err error) error {
+	return &temporaryError{"cleanup_incomplete", errors.Join(err, cleanup()).Error()}
+}
+
+// temporaryClaim rechecks the checkout and processes under the removal claim.
+func temporaryClaim(ctx context.Context, l appworktree.TemporaryLease, cfg *models.Config, cleanup *func() error) func(context.Context, func() error, func() (shared.RemovalResult, error)) (bool, error) {
+	return func(_ context.Context, _ func() error, removeWorktree func() (shared.RemovalResult, error)) (bool, error) {
+		if err := temporaryCheckoutUnchanged(ctx, l); err != nil {
 			return false, err
 		}
 		var err error
-		if cleanup, err = temporaryGuards(ctx, l, cfg, rejectProcessesUsingWorktree); err != nil {
+		if *cleanup, err = temporaryGuards(ctx, l, cfg, rejectProcessesUsingWorktree); err != nil {
 			return false, err
 		}
-		_, err = removeWorktree()
+		result, err := removeWorktree()
+		if err != nil && result.RegistrationRemoved {
+			err = temporaryPartialRemoval(*cleanup, err)
+		}
 		return err == nil, err
 	}
+}
+
+// removeTemporaryCheckout removes the checkout under a claim that rechecks it.
+func removeTemporaryCheckout(ctx context.Context, s *shared.Scope, l appworktree.TemporaryLease, cfg *models.Config) (func() error, error) {
+	var cleanup func() error
+	req := temporaryRequest(l)
+	req.Claim = temporaryClaim(ctx, l, cfg, &cleanup)
 	_, err := s.Remove(ctx, req)
 	return cleanup, err
 }

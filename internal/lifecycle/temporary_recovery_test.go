@@ -428,3 +428,54 @@ func TestTemporaryRecoveryDeadChildDeadGroupRecovers(t *testing.T) {
 	require.Equal(t, "removed", got.Reason, got.Message)
 	require.NoFileExists(t, file)
 }
+
+func TestTemporaryRecoveryPreservesMaskedTrackedEdits(t *testing.T) {
+	testTemporaryRecoveryMaskedEdits(t, false, "--skip-worktree")
+}
+
+func TestTemporaryRecoveryPreservesAssumeUnchangedEdits(t *testing.T) {
+	testTemporaryRecoveryMaskedEdits(t, false, "--assume-unchanged")
+}
+
+func TestTemporaryRecoveryPreservesEditsAfterSourceReplacement(t *testing.T) {
+	testTemporaryRecoveryMaskedEdits(t, true, "--skip-worktree")
+}
+
+func testTemporaryRecoveryMaskedEdits(t *testing.T, replaceSource bool, flag string) {
+	t.Helper()
+	file, lease, _ := temporaryRecoveryFixture(t)
+	changed := filepath.Join(lease.Path, "README.md")
+	contents := []byte("existing valuable unsaved change\n")
+	require.NoError(t, os.WriteFile(changed, contents, 0600))
+	status := func() string {
+		cmd := exec.CommandContext(t.Context(), "git", "status", "--porcelain", "--ignored")
+		cmd.Dir = lease.Path
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return string(out)
+	}
+	require.Contains(t, status(), "README.md")
+	if replaceSource {
+		original := lease.CommonDir + ".original"
+		require.NoError(t, os.Rename(lease.CommonDir, original))
+		cp := exec.CommandContext(t.Context(), "cp", "-R", original, lease.CommonDir)
+		out, err := cp.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+	}
+	runRemovalGit(t, lease.Path, "update-index", flag, "README.md")
+	require.Empty(t, status(), "fixture must hide the modification from Git status")
+	id, err := appworktree.TemporaryDirectoryID(lease.Path)
+	require.NoError(t, err)
+	require.Equal(t, lease.DirectoryID, id)
+	preview := ReviewTemporaryRun(t.Context(), &models.Config{}, file, false)
+	result := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	if preview.Reason == "would_remove" || result.Reason == "removed" {
+		t.Errorf("modified checkout must be skipped: preview=%s removal=%s", preview.Reason, result.Reason)
+	}
+	got, err := os.ReadFile(changed)
+	if err != nil {
+		t.Errorf("modified file must be preserved: %v", err)
+	} else if string(got) != string(contents) {
+		t.Errorf("modified file content changed: %q", got)
+	}
+}
