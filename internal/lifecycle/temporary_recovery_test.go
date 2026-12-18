@@ -1,0 +1,223 @@
+package lifecycle
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/herdrcore"
+	appworktree "go.kenn.io/kwt/internal/worktree"
+	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
+)
+
+func temporaryRecoveryFixture(t *testing.T) (string, appworktree.TemporaryLease, string) {
+	t.Helper()
+	repo, _ := removalRepository(t, "existing")
+	home, tmp := t.TempDir(), t.TempDir()
+	t.Setenv("KWT_HOME", home)
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
+	checkout, err := appworktree.CreateTemporary(t.Context(), git.NewWithContext(t.Context(), repo), "HEAD")
+	require.NoError(t, err)
+	dir, err := appworktree.TemporaryLeaseDir()
+	require.NoError(t, err)
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	file := filepath.Join(dir, files[0].Name())
+	lease, err := appworktree.ReadTemporaryLease(file)
+	require.NoError(t, err)
+	lease.RunnerPID = 2147483647
+	lease.State = "exited"
+	require.NoError(t, lease.Write(dir))
+	require.Equal(t, checkout.Path(), lease.Path)
+	return file, lease, repo
+}
+
+func TestTemporaryRecoveryRefusals(t *testing.T) {
+	for _, tc := range []struct{ name, reason string }{
+		{"dirty", "dirty_worktree"}, {"ignored", "dirty_worktree"}, {"attached", "temporary_checkout_attached"}, {"head", "head_changed"}, {"locked", "locked_worktree"}, {"retained", "temporary_run_retained"}, {"identity", "path_unavailable"}, {"creating", "temporary_creation_incomplete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, l, repo := temporaryRecoveryFixture(t)
+			switch tc.name {
+			case "dirty":
+				require.NoError(t, os.WriteFile(filepath.Join(l.Path, "unsaved"), []byte("keep"), 0600))
+			case "ignored":
+				require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "info", "exclude"), []byte("output\n"), 0600))
+				require.NoError(t, os.WriteFile(filepath.Join(l.Path, "output"), []byte("keep"), 0600))
+			case "attached":
+				runRemovalGit(t, l.Path, "switch", "-c", "saved")
+			case "head":
+				runRemovalGit(t, l.Path, "commit", "--allow-empty", "-m", "saved")
+			case "locked":
+				runRemovalGit(t, repo, "worktree", "lock", l.Path)
+			case "retained":
+				l.Retained = true
+				require.NoError(t, l.Write(filepath.Dir(file)))
+			case "identity":
+				l.DirectoryID = "different"
+				require.NoError(t, l.Write(filepath.Dir(file)))
+			case "creating":
+				l.State = "creating"
+				require.NoError(t, l.Write(filepath.Dir(file)))
+				repoGit := git.NewWithContext(t.Context(), repo)
+				sharedRepo, err := repoGit.WorktreeRepository(t.Context(), nil)
+				require.NoError(t, err)
+				state, err := sharedRepo.ObserveRegistration(t.Context(), l.Path, appworktree.TemporaryIdentityFile)
+				require.NoError(t, err)
+				require.NoError(t, os.Remove(filepath.Join(state.GitDir, appworktree.TemporaryIdentityFile)))
+			}
+			got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+			require.Equal(t, tc.reason, got.Reason, got.Message)
+			require.DirExists(t, l.Path)
+			require.FileExists(t, file)
+		})
+	}
+}
+
+func TestTemporaryRecoveryMissingCheckoutRetry(t *testing.T) {
+	file, l, repo := temporaryRecoveryFixture(t)
+	require.NoError(t, os.RemoveAll(l.Path))
+	cfg := &models.Config{}
+	cfg.Workspace.CoreSocket = filepath.Join(t.TempDir(), "missing.sock")
+	got := ReviewTemporaryRun(t.Context(), cfg, file, true)
+	require.Equal(t, "protected_endpoint_inventory_incomplete", got.Reason, got.Message)
+	sharedRepo, err := git.NewWithContext(t.Context(), repo).WorktreeRepository(t.Context(), nil)
+	require.NoError(t, err)
+	state, err := sharedRepo.ObserveRegistration(t.Context(), l.Path, appworktree.TemporaryIdentityFile)
+	require.NoError(t, err)
+	require.NotEmpty(t, state.GitDir)
+	require.FileExists(t, file)
+	got = ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	require.Equal(t, "removed", got.Reason, got.Message)
+	require.NoFileExists(t, file)
+	require.NoDirExists(t, filepath.Dir(l.Path))
+}
+
+func TestTemporaryRecoveryAbsentParentRetry(t *testing.T) {
+	file, l, repo := temporaryRecoveryFixture(t)
+	require.NoError(t, os.RemoveAll(l.Path))
+	runRemovalGit(t, repo, "worktree", "prune")
+	require.NoError(t, os.Remove(filepath.Dir(l.Path)))
+	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	require.Equal(t, "removed", got.Reason, got.Message)
+	require.NoFileExists(t, file)
+}
+
+func TestTemporaryRecoveryMissingCheckoutLiveCore(t *testing.T) {
+	fake := herdrcore.StartFakeCore(t)
+	file, l, repo := temporaryRecoveryFixture(t)
+	core := herdrcore.NewCore(fake.Socket(), nil)
+	_, err := core.Establish(t.Context(), herdrcore.Workspace{Directory: l.Path, Generation: l.Generation, Identifier: "temporary-test"}, "")
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(l.Path))
+	cfg := &models.Config{}
+	cfg.Workspace.CoreSocket = fake.Socket()
+	for _, remove := range []bool{false, true} {
+		got := ReviewTemporaryRun(t.Context(), cfg, file, remove)
+		require.Equal(t, "protected_session_live", got.Reason, got.Message)
+		sharedRepo, err := git.NewWithContext(t.Context(), repo).WorktreeRepository(t.Context(), nil)
+		require.NoError(t, err)
+		state, err := sharedRepo.ObserveRegistration(t.Context(), l.Path, appworktree.TemporaryIdentityFile)
+		require.NoError(t, err)
+		require.NotEmpty(t, state.GitDir)
+		require.DirExists(t, filepath.Dir(l.Path))
+		require.FileExists(t, file)
+	}
+}
+
+func TestTemporaryRecoveryNonemptyParentRetry(t *testing.T) {
+	file, l, repo := temporaryRecoveryFixture(t)
+	require.NoError(t, os.RemoveAll(l.Path))
+	runRemovalGit(t, repo, "worktree", "prune")
+	extra := filepath.Join(filepath.Dir(l.Path), "important")
+	require.NoError(t, os.WriteFile(extra, []byte("preserve"), 0600))
+	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	require.Equal(t, "cleanup_incomplete", got.Reason, got.Message)
+	require.FileExists(t, file)
+	require.FileExists(t, extra)
+	require.NoError(t, os.Remove(extra))
+	got = ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	require.Equal(t, "removed", got.Reason, got.Message)
+	require.NoFileExists(t, file)
+}
+
+func TestTemporaryRecoveryProcessIdentity(t *testing.T) {
+	file, l, _ := temporaryRecoveryFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(l.Path, "unsaved"), []byte("keep"), 0600))
+	l.RunnerPID = int32(os.Getpid())
+	require.NoError(t, l.Write(filepath.Dir(file)))
+	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, false)
+	require.Equal(t, "temporary_run_active", got.Reason, got.Message)
+	l.RunnerCreateMS++ // Same PID, different process incarnation.
+	require.NoError(t, l.Write(filepath.Dir(file)))
+	got = ReviewTemporaryRun(t.Context(), &models.Config{}, file, false)
+	require.Equal(t, "dirty_worktree", got.Reason, got.Message)
+}
+
+func TestTemporaryRecoveryPreviewPreservesArtifacts(t *testing.T) {
+	file, l, repo := temporaryRecoveryFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(l.Path, "unsaved"), []byte("keep"), 0600))
+	before, err := os.ReadFile(file)
+	require.NoError(t, err)
+	sharedRepo, err := git.NewWithContext(t.Context(), repo).WorktreeRepository(t.Context(), nil)
+	require.NoError(t, err)
+	registration, err := sharedRepo.ObserveRegistration(t.Context(), l.Path, appworktree.TemporaryIdentityFile)
+	require.NoError(t, err)
+	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, false)
+	require.Equal(t, "dirty_worktree", got.Reason, got.Message)
+	after, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	again, err := sharedRepo.ObserveRegistration(t.Context(), l.Path, appworktree.TemporaryIdentityFile)
+	require.NoError(t, err)
+	require.Equal(t, registration, again)
+	data, err := os.ReadFile(filepath.Join(l.Path, "unsaved"))
+	require.NoError(t, err)
+	require.Equal(t, "keep", string(data))
+}
+
+func TestTemporaryRecoveryBusyRepository(t *testing.T) {
+	file, l, repo := temporaryRecoveryFixture(t)
+	sharedRepo, err := git.NewWithContext(t.Context(), repo).WorktreeRepository(t.Context(), nil)
+	require.NoError(t, err)
+	held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- sharedRepo.WithLock(t.Context(), func(*shared.Scope) error { close(held); <-release; return nil })
+	}()
+	<-held
+	defer func() { close(release); require.NoError(t, <-done) }()
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	got := ReviewTemporaryRun(ctx, &models.Config{}, file, false)
+	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
+	require.Contains(t, got.Message, "another kwt command")
+	require.DirExists(t, l.Path)
+	require.FileExists(t, file)
+}
+
+func TestTemporaryRecoveryGenerationChangedAfterPreview(t *testing.T) {
+	file, l, repo := temporaryRecoveryFixture(t)
+	// Dirty output causes a stable, non-mutating preview on hosts with unrelated processes.
+	require.NoError(t, os.WriteFile(filepath.Join(l.Path, "output"), []byte("keep"), 0600))
+	preview := ReviewTemporaryRun(t.Context(), &models.Config{}, file, false)
+	require.Equal(t, "dirty_worktree", preview.Reason, preview.Message)
+	require.NoError(t, os.Remove(filepath.Join(l.Path, "output")))
+	sharedRepo, err := git.NewWithContext(t.Context(), repo).WorktreeRepository(t.Context(), nil)
+	require.NoError(t, err)
+	state, err := sharedRepo.ObserveRegistration(t.Context(), l.Path, appworktree.TemporaryIdentityFile)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(state.GitDir, appworktree.TemporaryIdentityFile), []byte("00000000000000000000000000000000\n"), 0600))
+	got := ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	require.Equal(t, "generation_changed", got.Reason, got.Message)
+	require.DirExists(t, l.Path)
+	require.FileExists(t, file)
+	require.DirExists(t, state.GitDir)
+}

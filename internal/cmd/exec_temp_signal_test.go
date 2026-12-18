@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -145,4 +146,65 @@ func TestExecTempCheckoutCredentialIsolation(t *testing.T) {
 	data, err := os.ReadFile(marker)
 	require.NoError(t, err)
 	require.Equal(t, "|||preserved", string(data))
+}
+
+func TestExecTempInterruptedRecovery(t *testing.T) {
+	if ready := os.Getenv("KWT_TEST_RECOVERY_READY"); ready != "" {
+		cwd, err := os.Getwd()
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(ready, []byte(cwd), 0600))
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
+	}
+	repo := newTUITestRepo(t)
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "ready")
+	home := filepath.Join(dir, "home")
+	c := tempExecCommand(t, repo, "--", os.Args[0], "-test.run=^TestExecTempInterruptedRecovery$")
+	c.Env = append(c.Env, "KWT_HOME="+home, "KWT_TEST_RECOVERY_READY="+ready)
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	require.NoError(t, c.Start())
+	t.Cleanup(func() { _ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL) })
+	require.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, 10*time.Second, 10*time.Millisecond)
+	path, err := os.ReadFile(ready)
+	require.NoError(t, err)
+	require.NoError(t, c.Process.Kill())
+	_ = c.Wait()
+	invoke := func(args ...string) (string, error) {
+		command := exec.CommandContext(t.Context(), c.Path, args...)
+		command.Dir = repo
+		command.Env = c.Env
+		out, err := command.CombinedOutput()
+		return string(out), err
+	}
+	out, _ := invoke("prune", "--temporary", "--dry-run", "--json")
+	require.Contains(t, out, "worktree_in_use")
+	require.Contains(t, out, string(path))
+	out, _ = invoke("doctor", "--json")
+	require.Contains(t, out, "interrupted_temporary_checkout")
+	out, err = invoke("doctor", "--quiet")
+	require.Error(t, err)
+	require.Empty(t, out)
+	out, _ = invoke("doctor", "--fix")
+	require.Contains(t, out, "Preview recovery with kwt prune --temporary --dry-run.")
+	require.DirExists(t, string(path))
+	leases, err := os.ReadDir(filepath.Join(home, "temporary-runs"))
+	require.NoError(t, err)
+	require.Len(t, leases, 1)
+	for _, flags := range [][]string{{"prune", "--temporary", "--expired", "--json"}, {"prune", "--temporary", "--force", "--json"}} {
+		out, err = invoke(flags...)
+		require.Error(t, err)
+		require.Contains(t, out, "incompatible_")
+	}
+	require.NoError(t, syscall.Kill(-c.Process.Pid, syscall.SIGKILL))
+	require.Eventually(t, func() bool { return errors.Is(syscall.Kill(-c.Process.Pid, 0), syscall.ESRCH) }, 10*time.Second, 20*time.Millisecond)
+	out, err = invoke("prune", "--temporary", "--dry-run", "--json")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "would_remove")
+	out, err = invoke("prune", "--temporary", "--json")
+	require.NoError(t, err, out)
+	require.NoDirExists(t, string(path))
+	out, err = invoke("prune", "--temporary", "--json")
+	require.NoError(t, err, out)
+	require.NotContains(t, out, string(path))
 }

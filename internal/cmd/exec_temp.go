@@ -51,6 +51,9 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 	}
 	defer func() {
 		if args.keep {
+			if err := checkout.MarkRetained(); err != nil {
+				fmt.Fprintln(os.Stderr, "record retained temporary checkout:", err)
+			}
 			fmt.Fprintln(os.Stderr, "kept temporary checkout:", checkout.Path())
 			return
 		}
@@ -59,6 +62,9 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 		defer cancel()
 		if err := checkout.Discard(cleanup); err != nil {
 			fmt.Fprintln(os.Stderr, err)
+			if markErr := checkout.MarkRetained(); markErr != nil {
+				fmt.Fprintln(os.Stderr, "record retained temporary checkout:", markErr)
+			}
 		}
 	}()
 
@@ -74,8 +80,14 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 	child.Dir = checkout.Path()
 	child.Env = credentials.StripEnvironment(git.WithoutRepositoryBindings(child.Environ()), protected)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := checkout.SetState("running", temporaryRunnerGroup()); err != nil {
+		return fmt.Errorf("record temporary run: %w", err)
+	}
 	if err := child.Start(); err != nil {
 		return err
+	}
+	if err := checkout.SetChild(ctx, int32(child.Process.Pid)); err != nil {
+		fmt.Fprintln(os.Stderr, "record temporary child:", err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- child.Wait() }()
@@ -86,6 +98,9 @@ func runExecTemp(ctx context.Context, args *execArgs) error {
 				_ = child.Process.Signal(sig)
 			}
 		case err := <-done:
+			if stateErr := checkout.SetState("exited", temporaryRunnerGroup()); stateErr != nil {
+				fmt.Fprintln(os.Stderr, "record temporary exit:", stateErr)
+			}
 			if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 				if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 					return &signalExitError{code: 128 + int(status.Signal()), cause: err}

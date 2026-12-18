@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -108,7 +109,9 @@ func TestExecTempKeepRevision(t *testing.T) {
 	repo := newTUITestRepo(t)
 	first := runTUITestGitOutput(t, repo, "rev-parse", "HEAD")
 	runTUITestGit(t, repo, "commit", "--allow-empty", "-m", "next")
+	home := t.TempDir()
 	c := tempExecCommand(t, repo, "--keep", "--rev=HEAD~1", "--", "git", "rev-parse", "HEAD", "--show-toplevel")
+	c.Env = append(c.Env, "KWT_HOME="+home)
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
 	out, err := c.Output()
@@ -119,6 +122,18 @@ func TestExecTempKeepRevision(t *testing.T) {
 	path = filepath.FromSlash(path)
 	require.Contains(t, stderr.String(), path)
 	require.DirExists(t, path)
+	leases, err := os.ReadDir(filepath.Join(home, "temporary-runs"))
+	require.NoError(t, err)
+	require.Len(t, leases, 1)
+	contents, err := os.ReadFile(filepath.Join(home, "temporary-runs", leases[0].Name()))
+	require.NoError(t, err)
+	var lease struct {
+		Retained bool   `json:"retained"`
+		Path     string `json:"path"`
+	}
+	require.NoError(t, json.Unmarshal(contents, &lease))
+	require.True(t, lease.Retained)
+	require.Equal(t, path, lease.Path)
 	require.Empty(t, strings.TrimSpace(runTUITestGitOutput(t, path, "branch", "--show-current")))
 }
 
@@ -146,13 +161,24 @@ func TestExecTempPreservesChangedCheckout(t *testing.T) {
 	require.Equal(t, 42, exit.ExitCode())
 	require.Contains(t, string(exit.Stderr), "left temporary checkout: "+string(out))
 
+	home := t.TempDir()
 	c = tempExecCommand(t, repo, "--", os.Args[0], "-test.run=^TestExecTempPreservesChangedCheckout$")
-	c.Env = append(c.Env, "KWT_TEST_CHANGE=branch")
+	c.Env = append(c.Env, "KWT_TEST_CHANGE=branch", "KWT_HOME="+home)
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
 	out, err = c.Output()
 	require.NoError(t, err, stderr.String())
 	require.Contains(t, stderr.String(), "left temporary checkout: "+string(out))
+	leases, err := os.ReadDir(filepath.Join(home, "temporary-runs"))
+	require.NoError(t, err)
+	require.Len(t, leases, 1)
+	contents, err := os.ReadFile(filepath.Join(home, "temporary-runs", leases[0].Name()))
+	require.NoError(t, err)
+	var lease struct {
+		Retained bool `json:"retained"`
+	}
+	require.NoError(t, json.Unmarshal(contents, &lease))
+	require.True(t, lease.Retained)
 }
 
 func TestExecTempGitEnvironment(t *testing.T) {

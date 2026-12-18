@@ -33,6 +33,7 @@ type Inspector struct {
 	ReadDotGitTarget       func(string) (string, error)
 	PathExists             func(string) (bool, error)
 	CreationActive         func(string) (bool, error)
+	TemporaryRuns          func(context.Context) (map[string][]Finding, error)
 	defaultInspectRepoFunc func(string) (RepositorySnapshot, error)
 }
 
@@ -314,6 +315,28 @@ func (i *Inspector) Inspect(ctx context.Context) (Report, error) {
 	}
 	i.classifyRegistry(reports, liveRepositoryIdentities, knownUnreadable)
 
+	if i.TemporaryRuns != nil {
+		runs, err := i.TemporaryRuns(ctx)
+		if err != nil {
+			return Report{}, err
+		}
+		for common, findings := range runs {
+			var report *RepositoryReport
+			for _, candidate := range reports {
+				if pathKey(candidate.CommonDir) == pathKey(common) {
+					report = candidate
+					break
+				}
+			}
+			if report == nil {
+				report = &RepositoryReport{CommonDir: common}
+				reports["temporary:"+common] = report
+			}
+			for _, finding := range findings {
+				addFinding(report, finding)
+			}
+		}
+	}
 	result := Report{SchemaVersion: SchemaVersion, Command: "doctor"}
 	for _, report := range reports {
 		sort.Strings(report.ProjectNames)

@@ -1,0 +1,239 @@
+package lifecycle
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+
+	"github.com/shirou/gopsutil/v4/process"
+	"go.kenn.io/kwt/internal/git"
+	appworktree "go.kenn.io/kwt/internal/worktree"
+	"go.kenn.io/kwt/pkg/models"
+	"go.kenn.io/kwt/service"
+	shared "go.kenn.io/kwt/worktree"
+)
+
+type TemporaryDecision struct {
+	Lease                 appworktree.TemporaryLease
+	File, Reason, Message string
+}
+
+func temporarySkip(d TemporaryDecision, reason, message string) TemporaryDecision {
+	d.Reason, d.Message = reason, message
+	return d
+}
+
+func temporaryProcessAlive(ctx context.Context, pid int32, created int64) (bool, error) {
+	if pid <= 0 || created <= 0 {
+		return false, errors.New("process identity is unavailable")
+	}
+	exists, err := process.PidExistsWithContext(ctx, pid)
+	if err != nil || !exists {
+		return false, err
+	}
+	p, err := process.NewProcessWithContext(ctx, pid)
+	if err != nil {
+		return false, err
+	}
+	actual, err := p.CreateTimeWithContext(ctx)
+	if err != nil {
+		return false, err
+	}
+	return actual == created, nil
+}
+
+func temporaryReason(err error) (string, string) {
+	var lock *shared.LockWaitError
+	var inUse *worktreeProcessConditionError
+	var inaccessible *worktreeProcessInspectionError
+	var cond *shared.ConditionError
+	switch {
+	case errors.As(err, &lock), errors.Is(err, context.DeadlineExceeded), strings.Contains(err.Error(), "worktree creation in progress"):
+		return "worktree_in_use", "another kwt command holds this repository or is creating a worktree; retry"
+	case errors.As(err, &inUse):
+		return "worktree_in_use", "processes use this checkout (PIDs " + strings.Join(processIDStrings(inUse.pids), ", ") + "); stop them and retry"
+	case errors.As(err, &inaccessible):
+		return "worktree_in_use", "process working directories cannot be inspected (PIDs " + strings.Join(processIDStrings(inaccessible.pids), ", ") + "); stop them and retry"
+	case service.IsCode(err, service.ProtectedSessionLive):
+		return "protected_session_live", err.Error()
+	case service.IsCode(err, service.ProtectedEndpointInventoryIncomplete):
+		return "protected_endpoint_inventory_incomplete", err.Error()
+	case errors.As(err, &cond):
+		if cond.Reason == shared.ReasonBacklinkChanged {
+			return "registration_changed", err.Error()
+		}
+		return string(cond.Reason), err.Error()
+	case errors.Is(err, shared.ErrWorktreeNotFound):
+		return "generation_changed", err.Error()
+	default:
+		return "path_unavailable", err.Error()
+	}
+}
+
+func temporaryRequest(l appworktree.TemporaryLease) shared.RemovalRequest {
+	return shared.RemovalRequest{Path: l.Path, Authority: shared.MatchingIdentity, Identity: shared.IdentityPolicy{FileName: appworktree.TemporaryIdentityFile, Value: l.Generation}, Conditions: &shared.RemovalConditions{Head: l.Head, RequireClean: true, IncludeIgnored: true}}
+}
+
+func temporaryChecks(ctx context.Context, l appworktree.TemporaryLease, inspect func(shared.RemovalRequest) (shared.RemovalCheck, error), cfg *models.Config) (func() error, error) {
+	id, err := appworktree.TemporaryDirectoryID(l.Path)
+	if err != nil || id == "" || id != l.DirectoryID {
+		return nil, errors.New("checkout directory identity changed or is unavailable")
+	}
+	check, err := inspect(temporaryRequest(l))
+	if err != nil {
+		return nil, err
+	}
+	if !check.Entry.Detached {
+		return nil, &temporaryError{"temporary_checkout_attached", "temporary checkout is now attached to a branch"}
+	}
+	if check.Dirty {
+		return nil, &shared.ConditionError{Reason: shared.ReasonDirty, Path: l.Path}
+	}
+	if l.ChildPID != 0 {
+		alive, err := temporaryProcessAlive(ctx, l.ChildPID, l.ChildCreateMS)
+		if err != nil || alive {
+			return nil, &temporaryError{"worktree_in_use", "the recorded child is alive or cannot be inspected; stop it and retry"}
+		}
+	}
+	if l.State == "running" || (l.State == "exited" && l.RunnerPGID != 0) {
+		if !temporaryGroupSupported && l.ChildPID == 0 {
+			return nil, &temporaryError{"worktree_in_use", "the child identity is unknown; inspect the checkout manually"}
+		}
+		alive, err := temporaryGroupAlive(l.RunnerPGID)
+		if err != nil || alive {
+			return nil, &temporaryError{"worktree_in_use", "the runner's process group is still alive or cannot be inspected; stop its processes and retry"}
+		}
+	}
+	if err := rejectProcessesUsingWorktree(ctx, l.Path); err != nil {
+		return nil, err
+	}
+	return PrepareCoreWorkspaceRemoval(ctx, cfg, l.Path, l.Generation)
+}
+
+type temporaryError struct{ reason, message string }
+
+func (e *temporaryError) Error() string { return e.message }
+
+// ReviewTemporaryRun classifies a lease and, only when requested, removes its verified artifacts.
+func ReviewTemporaryRun(ctx context.Context, cfg *models.Config, file string, remove bool) TemporaryDecision {
+	d := TemporaryDecision{File: file}
+	l, err := appworktree.ReadTemporaryLease(file)
+	if err != nil {
+		return temporarySkip(d, "path_unavailable", fmt.Sprintf("unreadable temporary lease: %v", err))
+	}
+	d.Lease = l
+	alive, err := temporaryProcessAlive(ctx, l.RunnerPID, l.RunnerCreateMS)
+	if err != nil {
+		return temporarySkip(d, "worktree_in_use", "runner identity cannot be inspected")
+	}
+	if alive {
+		return temporarySkip(d, "temporary_run_active", "temporary run is still active")
+	}
+	repo, err := git.NewWithContext(ctx, l.CommonDir).WorktreeRepository(ctx, nil)
+	if err != nil {
+		return temporarySkip(d, "path_unavailable", err.Error())
+	}
+	observed, err := repo.ObserveRegistration(ctx, l.Path, appworktree.TemporaryIdentityFile)
+	if err != nil {
+		return temporarySkip(d, "path_unavailable", err.Error())
+	}
+	if l.Retained && (observed.Exists || observed.GitDir != "") {
+		return temporarySkip(d, "temporary_run_retained", "temporary checkout was retained")
+	}
+	if observed.Symlink {
+		return temporarySkip(d, "registration_changed", "checkout path is a symlink")
+	}
+	if observed.GitDir != "" && observed.Identity != l.Generation {
+		if l.State == "creating" {
+			return temporarySkip(d, "temporary_creation_incomplete", "creation did not establish a matching identity; inspect the registration manually")
+		}
+		return temporarySkip(d, "generation_changed", "worktree generation changed")
+	}
+	if observed.Exists && observed.GitDir == "" {
+		return temporarySkip(d, "registration_changed", "checkout exists without its registration")
+	}
+	if observed.Exists && l.State == "creating" {
+		return temporarySkip(d, "temporary_creation_incomplete", "temporary checkout creation was interrupted")
+	}
+	if !observed.Exists {
+		_, err = PrepareCoreWorkspaceRemoval(ctx, cfg, l.Path, l.Generation)
+	} else {
+		_, err = temporaryChecks(ctx, l, func(req shared.RemovalRequest) (shared.RemovalCheck, error) { return repo.InspectRemoval(ctx, req) }, cfg)
+	}
+	if err != nil {
+		var te *temporaryError
+		if errors.As(err, &te) {
+			return temporarySkip(d, te.reason, te.message)
+		}
+		reason, msg := temporaryReason(err)
+		return temporarySkip(d, reason, msg)
+	}
+	if !remove {
+		return temporarySkip(d, "would_remove", "temporary checkout can be recovered")
+	}
+	err = repo.WithLock(ctx, func(s *shared.Scope) error {
+		current, err := appworktree.ReadTemporaryLease(file)
+		if err != nil || !reflect.DeepEqual(current, l) {
+			return &temporaryError{"registration_changed", "temporary lease changed after inspection"}
+		}
+		state, err := s.InspectRegistration(ctx, l.Path)
+		if err != nil {
+			return err
+		}
+		if state.Symlink || state.Exists != observed.Exists || (state.GitDir == "") != (observed.GitDir == "") {
+			return &temporaryError{"registration_changed", "checkout or registration changed after inspection"}
+		}
+		var cleanup func() error
+		if !state.Exists {
+			cleanup, err = PrepareCoreWorkspaceRemoval(ctx, cfg, l.Path, l.Generation)
+			if err != nil {
+				return err
+			}
+			if state.GitDir != "" {
+				marker, readErr := s.ReadIdentity(ctx, l.Path, appworktree.TemporaryIdentityFile)
+				if readErr != nil || marker != l.Generation {
+					return &temporaryError{"generation_changed", "worktree generation changed"}
+				}
+				if _, err = s.PruneRegistration(ctx, l.Path); err != nil {
+					return err
+				}
+			}
+		} else {
+			req := temporaryRequest(l)
+			req.Claim = func(_ context.Context, _ func() error, removeWorktree func() (shared.RemovalResult, error)) (bool, error) {
+				cleanup, err = temporaryChecks(ctx, l, func(req shared.RemovalRequest) (shared.RemovalCheck, error) { return s.InspectRemoval(ctx, req) }, cfg)
+				if err != nil {
+					return false, err
+				}
+				_, err = removeWorktree()
+				return err == nil, err
+			}
+			if _, err = s.Remove(ctx, req); err != nil {
+				return err
+			}
+		}
+		if err := cleanup(); err != nil {
+			return &temporaryError{"cleanup_incomplete", err.Error()}
+		}
+		if err := os.Remove(filepath.Dir(l.Path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return &temporaryError{"cleanup_incomplete", err.Error()}
+		}
+		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return &temporaryError{"cleanup_incomplete", err.Error()}
+		}
+		return nil
+	})
+	if err != nil {
+		var te *temporaryError
+		if errors.As(err, &te) {
+			return temporarySkip(d, te.reason, te.message)
+		}
+		reason, msg := temporaryReason(err)
+		return temporarySkip(d, reason, msg)
+	}
+	return temporarySkip(d, "removed", "temporary checkout recovered")
+}

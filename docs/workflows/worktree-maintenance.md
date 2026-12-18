@@ -88,6 +88,7 @@ decision first:
 ```sh
 kwt prune --expired --dry-run
 kwt prune --merged --dry-run
+kwt prune --temporary --dry-run
 ```
 
 Then run without `--dry-run` to remove eligible worktrees:
@@ -95,6 +96,7 @@ Then run without `--dry-run` to remove eligible worktrees:
 ```sh
 kwt prune --expired
 kwt prune --merged
+kwt prune --temporary
 ```
 
 Expiration pruning targets live worktrees whose configured expiration time has
@@ -107,6 +109,12 @@ interactive terminal, kwt prompts (defaulting to no) before removing a merged
 worktree that still contains local files. JSON and unattended runs report
 `confirmation_required` and skip removal. Merged pruning has no `--force`
 flag.
+
+Temporary pruning uses private run leases to find interrupted `kwt exec --temp`
+checkouts. It leaves active or retained runs, changed checkouts, and any dirty
+or ignored output alone. It never deletes branches or uses `--force`. A shared
+runner process group can keep a checkout in use until its other members exit.
+Checkouts created before leases were introduced need manual inspection.
 
 Bare `kwt prune` exits with a usage error; use `kwt doctor --fix` for
 structural metadata cleanup.
