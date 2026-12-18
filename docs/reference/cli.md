@@ -1369,10 +1369,10 @@ kwt prune --temporary
 `--temporary` recovers interrupted `exec --temp` runs using private leases in
 `$KWT_HOME/temporary-runs/`. It skips active processes, locked, attached, changed
 or dirty checkouts, including ignored files. It also skips retained runs and
-unknown identities. A run whose child identity kwt never recorded is always
-left for manual inspection, whether or not its checkout still exists. Review
-the reported path and reason before manual cleanup. This policy never deletes
-branches and does not accept `--force`. `doctor` and recovery check the
+unknown identities. A running or exited run whose child identity kwt never
+recorded is left for manual inspection, whether or not its checkout still
+exists. Review the reported path and reason before manual cleanup. This policy
+never deletes branches and does not accept `--force`. `doctor` and recovery check the
 recorded child, the runner's process group (on Unix), and process working
 directories. They cannot detect a descendant that left the runner's process
 group and uses the checkout only through absolute paths.
