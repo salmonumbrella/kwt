@@ -507,7 +507,7 @@ func (c *Client) Interrupt(ctx context.Context, address string, timeout float64)
 	if !IsAddress(address) {
 		return nil, fmt.Errorf("a local Core terminal address is required")
 	}
-	if math.IsNaN(timeout) || math.IsInf(timeout, 0) || timeout < 0 || timeout > float64((time.Duration(1<<63-1)-5*time.Second)/time.Second) {
+	if math.IsNaN(timeout) || math.IsInf(timeout, 0) || timeout < 0 {
 		return nil, fmt.Errorf("timeout must be a non-negative number of seconds")
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout*float64(time.Second))+5*time.Second)
@@ -529,7 +529,7 @@ func (c *Client) Interrupt(ctx context.Context, address string, timeout float64)
 		}
 		if err := s.call(ctx, "terminal.interrupt", map[string]any{"terminal": address, "timeout": timeout}, &result); err != nil {
 			if failure, ok := errors.AsType[*RPCError](err); ok {
-				if failure.Code == -32601 || failure.Kind == "method_not_found" {
+				if failure.Code == -32601 {
 					return fmt.Errorf("Core does not support terminal.interrupt: %w", err)
 				}
 				return err
