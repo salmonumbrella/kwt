@@ -268,3 +268,39 @@ func TestCheckpointZeroUntrackedJSONAndPrivateFile(t *testing.T) {
 		require.Equal(t, os.FileMode(0600), info.Mode().Perm())
 	}
 }
+
+func TestCheckpointListDoesNotRetainPatches(t *testing.T) {
+	repo, dir := checkpointFixture(t)
+	_, err := SaveCheckpoint(t.Context(), repo.Path, dir, "draft", nil)
+	require.NoError(t, err)
+	items, err := ListCheckpoints(dir)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.NotZero(t, items[0].Size)
+	require.Empty(t, items[0].patch, "listing must not retain patch payloads")
+}
+
+func TestCheckpointRejectsNestedAndEmptyIDs(t *testing.T) {
+	repo, dir := checkpointFixture(t)
+	saved, err := SaveCheckpoint(t.Context(), repo.Path, dir, "draft", nil)
+	require.NoError(t, err)
+	data, err := os.ReadFile(saved.Path)
+	require.NoError(t, err)
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "nested"), 0700))
+	for _, id := range []string{"", "nested/item"} {
+		t.Run(id, func(t *testing.T) {
+			name := filepath.Join(dir, id+".kwt")
+			require.NoError(t, os.WriteFile(name, data, 0600))
+			_, err := OpenCheckpoint(dir, id)
+			if err == nil {
+				t.Error("open accepted an invalid ID")
+			}
+			if err := DropCheckpoint(dir, id); err == nil {
+				t.Error("drop accepted an invalid ID")
+			}
+			if _, err := os.Stat(name); err != nil {
+				t.Errorf("invalid ID changed the file: %v", err)
+			}
+		})
+	}
+}

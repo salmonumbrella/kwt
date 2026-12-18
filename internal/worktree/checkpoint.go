@@ -114,7 +114,7 @@ func ListCheckpoints(dir string) ([]Checkpoint, error) {
 				item.Time = info.ModTime().UTC()
 			}
 		}
-		result = append(result, *item)
+		result = append(result, item.withoutPatch())
 	}
 	sort.Slice(result, func(i, j int) bool {
 		if result[i].Time.Equal(result[j].Time) {
@@ -124,13 +124,33 @@ func ListCheckpoints(dir string) ([]Checkpoint, error) {
 	})
 	return result, nil
 }
-func OpenCheckpoint(dir, id string) (*Checkpoint, error) {
+
+// withoutPatch drops the patch bytes, which listing never reads, so a list does
+// not hold every checkpoint's patch in memory.
+func (c *Checkpoint) withoutPatch() Checkpoint {
+	if c.Handoff != nil {
+		c.patch = nil
+	}
+	return *c
+}
+
+// openCheckpointRoot opens the store and names the bundle for id, which must be
+// one plain file name so it cannot reach a file in a nested directory.
+func openCheckpointRoot(dir, id string) (*os.Root, string, error) {
+	if id == "" || filepath.Base(id) != id {
+		return nil, "", fmt.Errorf("invalid checkpoint ID %q", id)
+	}
 	root, err := os.OpenRoot(dir)
+	return root, id + ".kwt", err
+}
+
+func OpenCheckpoint(dir, id string) (*Checkpoint, error) {
+	root, name, err := openCheckpointRoot(dir, id)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	f, err := root.Open(id + ".kwt")
+	f, err := root.Open(name)
 	if err != nil {
 		return nil, fmt.Errorf("checkpoint not found: %w", err)
 	}
@@ -143,15 +163,15 @@ func OpenCheckpoint(dir, id string) (*Checkpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Checkpoint{ID: id, Path: filepath.Join(dir, id+".kwt"), Time: info.ModTime().UTC(), Untracked: b.Untracked, Handoff: b}, nil
+	return &Checkpoint{ID: id, Path: filepath.Join(dir, name), Time: info.ModTime().UTC(), Untracked: b.Untracked, Handoff: b}, nil
 }
 func DropCheckpoint(dir, id string) error {
-	root, err := os.OpenRoot(dir)
+	root, name, err := openCheckpointRoot(dir, id)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	if err := root.Remove(id + ".kwt"); err != nil {
+	if err := root.Remove(name); err != nil {
 		return fmt.Errorf("checkpoint not found: %w", err)
 	}
 	return nil
