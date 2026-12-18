@@ -708,7 +708,8 @@ A fork is local only when the checkpoint was saved in the primary checkout or
 in a worktree created from local sources by this version of kwt, the base is in
 the project's local default history, and the store has its origin record.
 Older worktrees and checkpoints, copied checkpoint files, imports even after
-`kwt open`, and commits ahead of the default history are unreviewed. So are
+`kwt open`, and commits ahead of the default history are unreviewed; `checkpoint
+show` and `kwt add` report the default-history reason. So are
 checkpoints saved after checking out a PR or merging remote content when their
 base is outside default history. If `git pull` advances the primary checkout
 beyond kwt's cached default ref, saves remain unreviewed until a plain
@@ -722,7 +723,9 @@ Fork verification checks the index and worktree separately, and refuses
 assume-unchanged and skip-worktree entries. If creation fails, kwt removes a
 fork only when it can establish that it has not been changed. Otherwise it
 keeps the worktree and branch and prints inspection and non-forcing removal
-commands. A launch failure also leaves the verified worktree available.
+commands. Because a trusted fork verifies again after repository setup, a
+setup command that alters the restored tracked edits is a retained failure. A
+launch failure also leaves the verified worktree available.
 
 Save runs its Git commands with a minimal environment, including the registration and status inspections before and after capture. A clean filter that needs another environment variable runs without it. `kwt changes` and other status callers retain their normal environment. This restriction is not a sandbox.
 

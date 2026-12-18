@@ -430,6 +430,80 @@ func TestCheckpointForkConcurrentBranches(t *testing.T) {
 	require.Empty(t, loser.result.Path)
 }
 
+func TestCheckpointTrustedForkOverlappingCopies(t *testing.T) {
+	source, _ := handoffFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(source, ".env"), []byte("fixture config"), 0600))
+	item, err := worktree.SaveCheckpoint(t.Context(), source, t.TempDir(), "snapshot", nil)
+	require.NoError(t, err)
+	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	require.NoError(t, err)
+	cfg := &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{".env", ".env*"}}}}
+	manager := worktree.New(git.NewWithContext(t.Context(), source), cfg)
+	dst := filepath.Join(t.TempDir(), "fork")
+	_, err = forkCheckpoint(t.Context(), manager, source, "overlap", dst, item.Handoff, true, expected)
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(dst, ".env"))
+	require.NoError(t, err)
+	require.Equal(t, "fixture config", string(data))
+}
+
+func TestCheckpointTrustedConcurrentForks(t *testing.T) {
+	source, _ := handoffFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
+	item, err := worktree.SaveCheckpoint(t.Context(), source, t.TempDir(), "snapshot", nil)
+	require.NoError(t, err)
+	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	require.NoError(t, err)
+	root := t.TempDir()
+	var wg sync.WaitGroup
+	var results [2]error
+	for i := range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = runGuardedWorktreeOperation(t.Context(), source, func(main string, _ []models.Project) error {
+				manager := worktree.New(git.NewWithContext(t.Context(), main), &models.Config{})
+				branch := fmt.Sprintf("trusted-%d", i)
+				_, e := forkCheckpoint(t.Context(), manager, main, branch, filepath.Join(root, branch), item.Handoff, true, expected)
+				return e
+			})
+		}()
+	}
+	wg.Wait()
+	for i, err := range results {
+		require.NoError(t, err)
+		data, err := os.ReadFile(filepath.Join(root, fmt.Sprintf("trusted-%d", i), "README.md"))
+		require.NoError(t, err)
+		require.Equal(t, "saved\n", string(data))
+	}
+}
+
+func TestCheckpointForkPreservesExistingDestinationAndCanceledFork(t *testing.T) {
+	source, _ := handoffFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
+	item, err := worktree.SaveCheckpoint(t.Context(), source, t.TempDir(), "snapshot", nil)
+	require.NoError(t, err)
+	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	require.NoError(t, err)
+	manager := worktree.New(git.NewWithContext(t.Context(), source), &models.Config{})
+	dst := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dst, "keep"), []byte("existing"), 0600))
+	_, err = forkCheckpoint(t.Context(), manager, source, "existing-fork", dst, item.Handoff, true, expected)
+	require.Error(t, err)
+	data, err := os.ReadFile(filepath.Join(dst, "keep"))
+	require.NoError(t, err)
+	require.Equal(t, "existing", string(data))
+	require.False(t, tuiTestBranchExists(t, source, "existing-fork"))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	canceledDst := filepath.Join(t.TempDir(), "canceled")
+	_, err = forkCheckpoint(ctx, manager, source, "canceled-fork", canceledDst, item.Handoff, true, expected)
+	require.Error(t, err)
+	require.NoDirExists(t, canceledDst)
+	require.False(t, tuiTestBranchExists(t, source, "canceled-fork"))
+}
+
 func TestCheckpointRollbackRemovesOnlyUnchangedFork(t *testing.T) {
 	source, _ := handoffFixture(t)
 	manager := worktree.New(git.NewWithContext(t.Context(), source), &models.Config{})

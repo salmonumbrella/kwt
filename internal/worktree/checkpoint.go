@@ -316,8 +316,8 @@ func sweepOrigins(dir string) {
 	}
 }
 func (c *Checkpoint) Trust(ctx context.Context, root string) (bool, string) {
-	if !c.Local {
-		return false, "checkpoint has no valid local origin record"
+	if ok, reason := BaseInDefaultHistory(ctx, root, c.Base); !ok || c.Local {
+		return ok, reason
 	}
-	return BaseInDefaultHistory(ctx, root, c.Base)
+	return false, "checkpoint has no valid local origin record"
 }

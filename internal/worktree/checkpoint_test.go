@@ -382,7 +382,7 @@ func TestCheckpointCopiesDoNotOverwrite(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(src, "config"), []byte("source"), 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(dst, "config"), []byte("keep"), 0600))
-	require.NotEmpty(t, copyFilesExclusive(src, dst, []string{"config"}))
+	require.NotEmpty(t, copyFileMatchesInRoot(src, dst, []string{"config"}, true))
 	data, err := os.ReadFile(filepath.Join(dst, "config"))
 	require.NoError(t, err)
 	require.Equal(t, "keep", string(data))
@@ -396,7 +396,7 @@ func TestCheckpointCopyRejectsSymlinkDirectory(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(src, "dir"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(src, "dir", "config"), []byte("source"), 0600))
 	require.NoError(t, os.Symlink(outside, filepath.Join(dst, "dir")))
-	require.NotEmpty(t, copyFilesExclusive(src, dst, []string{filepath.Join("dir", "config")}))
+	require.NotEmpty(t, copyFileMatchesInRoot(src, dst, []string{filepath.Join("dir", "config")}, true))
 	require.NoFileExists(t, filepath.Join(outside, "config"))
 }
 
@@ -407,6 +407,42 @@ func TestCheckpointCopyOverlapSkipsTrackedFiles(t *testing.T) {
 	matches, err := m.CheckCopyOverlap(t.Context(), "HEAD", nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"local-config"}, matches)
+}
+
+func TestCheckpointCopyOverlappingPatternsCopiesOnce(t *testing.T) {
+	repo, _ := checkpointFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, ".env"), []byte("fixture config"), 0600))
+	m := New(git.NewWithContext(t.Context(), repo.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{".env", ".env*"}}}})
+	matches, err := m.CheckCopyOverlap(t.Context(), "HEAD", nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{".env"}, matches)
+	dst := t.TempDir()
+	require.NoError(t, m.RunCheckpointSetup(t.Context(), "fixture", dst, matches, func() error { return nil }))
+	data, err := os.ReadFile(filepath.Join(dst, ".env"))
+	require.NoError(t, err)
+	require.Equal(t, "fixture config", string(data))
+}
+
+func TestCheckpointLocalAheadReportsDefaultHistoryReason(t *testing.T) {
+	repo, dir := checkpointFixture(t)
+	g := git.NewOffline(t.Context(), repo.Path, nil)
+	base, err := g.RunCommand("rev-parse", "HEAD")
+	require.NoError(t, err)
+	require.NoError(t, repo.run("update-ref", "refs/kwt/origin/default", strings.TrimSpace(base)))
+	local, reason := SourceLocal(t.Context(), repo.Path)
+	require.True(t, local, reason)
+	require.NoError(t, repo.run("commit", "--allow-empty", "-m", "local ahead"))
+	saved, err := SaveCheckpoint(t.Context(), repo.Path, dir, "ahead", func(base string) (bool, string, error) {
+		ok, why := BaseInDefaultHistory(t.Context(), repo.Path, base)
+		return ok, why, nil
+	})
+	require.NoError(t, err)
+	require.Contains(t, saved.OriginReason, "default history")
+	opened, err := OpenCheckpoint(dir, saved.ID)
+	require.NoError(t, err)
+	trusted, reason := opened.Trust(t.Context(), repo.Path)
+	require.False(t, trusted)
+	require.Contains(t, reason, "default history")
 }
 
 func TestCheckpointCopyOverlapRejectsRestoredFiles(t *testing.T) {

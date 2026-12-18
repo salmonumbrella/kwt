@@ -55,7 +55,7 @@ func (m *Manager) runPostWorktreeSetupWithExecutorAndCopies(ctx context.Context,
 	if copies == nil {
 		copyErrors = CopyFilesWithGlob(filesystem.NewStandardFileSystem(), repoRoot, worktreePath, repoSetting.CopyFiles)
 	} else {
-		copyErrors = copyFileMatchesInRoot(repoRoot, worktreePath, *copies)
+		copyErrors = copyFileMatchesInRoot(repoRoot, worktreePath, *copies, false)
 	}
 	for _, err := range copyErrors {
 		fmt.Fprintf(os.Stderr, "[kwt] file copy error: %v\n", err)
@@ -241,7 +241,8 @@ func (m *Manager) CheckCopyOverlap(ctx context.Context, base string, restored []
 	if err != nil {
 		return nil, err
 	}
-	tracked := strings.Split(string(raw), "\x00")
+	tracked := foldPaths(strings.Split(string(raw), "\x00"))
+	seen := map[string]bool{}
 	var matches []string
 	for _, pattern := range setting.CopyFiles {
 		found, err := copyFileMatches(root, pattern)
@@ -254,20 +255,28 @@ func (m *Manager) CheckCopyOverlap(ctx context.Context, base string, restored []
 					return nil, fmt.Errorf("copy_files %q overlaps restored path %q; remove it from copy_files", pattern, path)
 				}
 			}
-			skip := false
-			for _, path := range tracked {
-				if path != "" && strings.EqualFold(filepath.Clean(name), filepath.Clean(path)) {
-					skip = true
-					break
-				}
-			}
-			if skip {
+			if tracked[foldPath(name)] || seen[name] {
 				continue
 			}
+			seen[name] = true
 			matches = append(matches, name)
 		}
 	}
 	return matches, nil
+}
+
+func foldPath(path string) string {
+	return strings.ToLower(strings.ToUpper(filepath.Clean(path)))
+}
+
+func foldPaths(paths []string) map[string]bool {
+	set := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		if path != "" {
+			set[foldPath(path)] = true
+		}
+	}
+	return set
 }
 
 // RunCheckpointSetup copies without overwriting, verifies, then runs setup.
@@ -276,7 +285,7 @@ func (m *Manager) RunCheckpointSetup(ctx context.Context, branch, dst string, ma
 	if err != nil {
 		return err
 	}
-	if errs := copyFilesExclusive(root, dst, matches); len(errs) > 0 {
+	if errs := copyFileMatchesInRoot(root, dst, matches, true); len(errs) > 0 {
 		return errors.Join(errs...)
 	}
 	if err := verify(); err != nil {
