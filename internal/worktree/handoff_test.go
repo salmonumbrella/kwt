@@ -263,7 +263,7 @@ func TestHandoffPatchThroughSymlink(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(outside, "escaped"))
 }
 
-func TestHandoffValidatedApplyRejectsFileDirectoryReplacement(t *testing.T) {
+func TestHandoffRejectsFileDirectoryReplacementBeforeApply(t *testing.T) {
 	for _, reverse := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reverse=%v", reverse), func(t *testing.T) {
 			repo := NewTestRepository(t)
@@ -289,19 +289,8 @@ func TestHandoffValidatedApplyRejectsFileDirectoryReplacement(t *testing.T) {
 			bundle := filepath.Join(t.TempDir(), "bundle")
 			_, _, err := ExportHandoff(t.Context(), repo.Path, bundle)
 			require.NoError(t, err)
-			b, err := ReadHandoff(t.Context(), repo.Path, bundle)
-			require.NoError(t, err)
-			dst := filepath.Join(t.TempDir(), "fork")
-			require.NoError(t, repo.run("worktree", "add", "-b", "destination", dst))
-			err = b.Apply(t.Context(), dst)
-			require.ErrorContains(t, err, "file/directory")
-			data, err := os.ReadFile(filepath.Join(dst, base))
-			require.NoError(t, err)
-			require.Equal(t, "base\n", string(data))
-			g := git.NewWithContext(t.Context(), dst)
-			staged, err := g.RunCommand("diff", "--cached", "--name-only")
-			require.NoError(t, err)
-			require.Empty(t, staged)
+			_, err = ReadHandoff(t.Context(), repo.Path, bundle)
+			require.ErrorContains(t, err, "handoff cannot restore file/directory replacements as unstaged edits")
 		})
 	}
 }

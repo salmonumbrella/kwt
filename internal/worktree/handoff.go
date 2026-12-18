@@ -265,6 +265,19 @@ func handoffCommandError(ctx context.Context, err error, message string) error {
 	return errors.New(message)
 }
 
+// gitPath resolves one of the checkout's Git paths to an absolute path.
+func gitPath(g *git.Git, root, name string) (string, error) {
+	value, err := g.RunCommand("rev-parse", "--git-path", name)
+	if err != nil {
+		return "", err
+	}
+	value = strings.TrimSuffix(value, "\n")
+	if !filepath.IsAbs(value) {
+		value = filepath.Join(root, value)
+	}
+	return value, nil
+}
+
 // ReadHandoff validates against an isolated index even when the caller is dirty.
 func ReadHandoff(ctx context.Context, root, name string) (*Handoff, error) {
 	f, err := os.Open(name)
@@ -303,13 +316,9 @@ func validateHandoff(ctx context.Context, root string, b *Handoff) (*Handoff, er
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	objects, err := g.RunCommand("rev-parse", "--git-path", "objects")
+	objects, err := gitPath(g, root, "objects")
 	if err != nil {
 		return nil, err
-	}
-	objects = strings.TrimSuffix(objects, "\n")
-	if !filepath.IsAbs(objects) {
-		objects = filepath.Join(root, objects)
 	}
 	private := filepath.Join(dir, "objects")
 	if err := os.Mkdir(private, 0700); err != nil {
@@ -329,7 +338,9 @@ func validateHandoff(ctx context.Context, root string, b *Handoff) (*Handoff, er
 	if err := checkHandoffPaths(raw); err != nil {
 		return nil, err
 	}
-
+	if err := checkHandoffReplacements(ctx, g, b.Base, raw); err != nil {
+		return nil, err
+	}
 	b.expected = &CheckpointDelta{raw: raw}
 	return b, nil
 }
@@ -400,18 +411,7 @@ func (b *Handoff) Verify(ctx context.Context, root string, expected *CheckpointD
 		return err
 	}
 	defer os.RemoveAll(dir)
-	gitPath := func(name string) (string, error) {
-		value, err := g.RunCommand("rev-parse", "--git-path", name)
-		if err != nil {
-			return "", err
-		}
-		value = strings.TrimSuffix(value, "\n")
-		if !filepath.IsAbs(value) {
-			value = filepath.Join(root, value)
-		}
-		return value, nil
-	}
-	index, err := gitPath("index")
+	index, err := gitPath(g, root, "index")
 	if err != nil {
 		return err
 	}
@@ -423,7 +423,7 @@ func (b *Handoff) Verify(ctx context.Context, root string, expected *CheckpointD
 	if err := os.WriteFile(privateIndex, data, 0600); err != nil {
 		return err
 	}
-	objects, err := gitPath("objects")
+	objects, err := gitPath(g, root, "objects")
 	if err != nil {
 		return err
 	}
@@ -473,9 +473,6 @@ func (b *Handoff) Apply(ctx context.Context, dir string) error {
 		return err
 	}
 	added, executable := handoffAdditions(b.expected.raw)
-	if err := checkHandoffReplacements(ctx, g, slices.Concat(added, executable)); err != nil {
-		return err
-	}
 	// Git 2.45's apply --intent-to-add also changes tracked index entries.
 	// Apply to the worktree first, then mark only validated additions as intent.
 	if err := b.apply(g, nil); err != nil {
@@ -507,20 +504,19 @@ func handoffAdditions(raw []byte) (added, executable []string) {
 }
 
 // checkHandoffReplacements refuses additions that would displace a tracked
-// ancestor or descendant: git add -N would stage that entry's deletion.
-func checkHandoffReplacements(ctx context.Context, g *git.Git, added []string) error {
+// ancestor or descendant of the base tree: git add -N would stage that entry's
+// deletion.
+func checkHandoffReplacements(ctx context.Context, g *git.Git, base string, raw []byte) error {
+	added := slices.Concat(handoffAdditions(raw))
 	if len(added) == 0 {
 		return nil
 	}
-	indexed, err := handoffOutput(ctx, g, nil, nil, "ls-files", "-z")
+	tree, err := handoffOutput(ctx, g, nil, nil, "ls-tree", "-r", "-z", "--name-only", base)
 	if err != nil {
-		return handoffCommandError(ctx, err, "cannot inspect handoff index")
+		return handoffCommandError(ctx, err, "cannot inspect handoff base")
 	}
 	files, dirs := map[string]bool{}, map[string]bool{}
-	for name := range strings.SplitSeq(string(indexed), "\x00") {
-		if name == "" {
-			continue
-		}
+	for name := range strings.SplitSeq(string(tree), "\x00") {
 		files[name] = true
 		for dir := path.Dir(name); dir != "." && !dirs[dir]; dir = path.Dir(dir) {
 			dirs[dir] = true

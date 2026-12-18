@@ -433,6 +433,37 @@ func TestCheckpointForkCopyConflictAndUnreviewedSetup(t *testing.T) {
 	require.Equal(t, "saved\n", string(data))
 }
 
+func TestCheckpointForkCLIRefusesReplacementBeforeCreation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh hooks")
+	}
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, _ := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "node"), []byte("base\n"), 0644))
+	runTUITestGit(t, root, "add", "node")
+	runTUITestGit(t, root, "commit", "-m", "node file")
+	runTUITestGit(t, root, "rm", "node")
+	require.NoError(t, os.Mkdir(filepath.Join(root, "node"), 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "node", "child"), []byte("replacement\n"), 0644))
+	runTUITestGit(t, root, "add", "node/child")
+	out, diag, err := runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "save", "--label", "replace")
+	require.NoError(t, err, "%s %s", out, diag)
+	var saved struct{ ID string }
+	require.NoError(t, json.Unmarshal(out, &saved))
+	marker := filepath.Join(t.TempDir(), "created")
+	hook := "#!/bin/sh\ntouch '" + marker + "'\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, ".git", "hooks", "post-checkout"), []byte(hook), 0755))
+	dst := filepath.Join(t.TempDir(), "fork")
+	_, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "--checkpoint", saved.ID, "--no-launch", "fork-replace", dst)
+	require.Error(t, err)
+	require.Contains(t, string(diag), "handoff cannot restore file/directory replacements as unstaged edits")
+	require.NoDirExists(t, dst)
+	require.NoFileExists(t, marker)
+	require.Empty(t, runTUITestGitOutput(t, root, "branch", "--list", "fork-replace"))
+}
+
 func TestCheckpointForkCLIRejectsEmptyID(t *testing.T) {
 	binary, cleanup := buildDaemonTestBinaries(t)
 	root, _ := newChangesSubprocessWorktrees(t)
