@@ -117,12 +117,18 @@ func temporaryDoctorFindings(ctx context.Context, cfg *models.Config) (map[strin
 	}
 	findings := make(map[string][]maintenance.Finding)
 	for _, d := range decisions {
-		if d.Reason == "temporary_run_active" || d.Reason == "temporary_run_retained" {
+		if !temporaryDoctorReports(d) {
 			continue
 		}
 		findings[d.Lease.CommonDir] = append(findings[d.Lease.CommonDir], temporaryFinding(d))
 	}
 	return findings, nil
+}
+
+// temporaryDoctorReports reports whether a decision describes a broken state.
+// An active run and a retained lease are deliberate outcomes, even after the user removed the kept checkout.
+func temporaryDoctorReports(d lifecycle.TemporaryDecision) bool {
+	return d.Reason != "temporary_run_active" && !d.Lease.Retained
 }
 
 func temporaryFinding(d lifecycle.TemporaryDecision) maintenance.Finding {

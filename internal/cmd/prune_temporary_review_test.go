@@ -146,3 +146,29 @@ func TestTemporaryDoctorUnreadableLeaseRemediation(t *testing.T) {
 	require.Contains(t, finding.Remediation, "delete")
 	require.NotContains(t, finding.Message, ": unreadable")
 }
+
+func TestTemporaryDoctorIgnoresRetainedLeaseAfterUserRemoval(t *testing.T) {
+	repo, _ := newTemporaryPruneTest(t)
+	path := interruptedTemporaryRun(t, repo, false)
+	dir, err := worktree.TemporaryLeaseDir()
+	require.NoError(t, err)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	lease, err := worktree.ReadTemporaryLease(filepath.Join(dir, entries[0].Name()))
+	require.NoError(t, err)
+	lease.Retained = true
+	require.NoError(t, lease.Write(dir))
+	remove := exec.CommandContext(t.Context(), "git", "-C", repo, "worktree", "remove", path)
+	out, err := remove.CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	findings, err := temporaryDoctorFindings(t.Context(), &models.Config{})
+	require.NoError(t, err)
+	require.Empty(t, findings)
+
+	decisions, err := reviewTemporaryRuns(t.Context(), &models.Config{}, false)
+	require.NoError(t, err)
+	require.Len(t, decisions, 1)
+	require.Equal(t, "would_remove", decisions[0].Reason, decisions[0].Message)
+}
