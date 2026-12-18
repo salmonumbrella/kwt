@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -51,9 +52,13 @@ func newCheckpointCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		item, err := worktree.SaveCheckpoint(ctx, root, dir, label, func() error {
+		item, err := worktree.SaveCheckpoint(ctx, root, dir, label, func(base string) (bool, string, error) {
 			_, err := inspector.Inspect(ctx, kwt.InspectionRequest{Path: root, ExpectedGeneration: observed.Worktree.Generation})
-			return err
+			if err != nil {
+				return false, "", err
+			}
+			local, reason := checkpointTrust(ctx, root, observed.Worktree.Generation, base)
+			return local, reason, nil
 		})
 		if err != nil {
 			return err
@@ -98,6 +103,16 @@ func newCheckpointCommand() *cobra.Command {
 		if checkErr == nil {
 			checkErr = item.Handoff.Check(commandContext(cmd), root)
 		}
+		item.Origin = "unreviewed"
+		if checkErr == nil {
+			if local, reason := item.Trust(commandContext(cmd), root); local {
+				item.Origin = "local"
+			} else {
+				item.OriginReason = reason
+			}
+		} else {
+			item.OriginReason = "cannot verify checkpoint base"
+		}
 		item.Check = "ok"
 		if checkErr != nil {
 			item.Check = checkErr.Error()
@@ -135,4 +150,21 @@ func printCheckpoint(cmd *cobra.Command, item worktree.Checkpoint) {
 		return
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s %q %q %s %s %d bytes, %d untracked omitted\n", item.ID, item.Project, item.Label, item.Base, item.Time.Format("2006-01-02T15:04:05Z07:00"), item.Size, item.Untracked)
+	if item.Origin != "" {
+		if item.OriginReason != "" {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Origin: %s (%s)\n", item.Origin, item.OriginReason)
+		} else {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Origin: %s\n", item.Origin)
+		}
+	}
+}
+
+func checkpointTrust(ctx context.Context, root, generation, base string) (bool, string) {
+	if err := rejectProtectedWorkspaceOpen(ctx, root, generation); err != nil {
+		return false, err.Error()
+	}
+	if ok, reason := worktree.SourceLocalAtGeneration(ctx, root, generation); !ok {
+		return false, reason
+	}
+	return worktree.BaseInDefaultHistory(ctx, root, base)
 }

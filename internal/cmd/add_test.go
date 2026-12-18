@@ -875,3 +875,17 @@ func TestAddTakeFlagRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestRegisterWorktreeExpirationReportsOwnershipChange(t *testing.T) {
+	isolateCommandTestHome(t)
+	repo := newTUITestRepo(t)
+	dst := filepath.Join(t.TempDir(), "fork")
+	runTUITestGit(t, repo, "worktree", "add", "-b", "fork", dst)
+	generation := tuiTestWorktreeGeneration(t, repo, dst)
+	reg, err := registry.New()
+	require.NoError(t, err)
+	require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: dst, Generation: strings.Repeat("f", 32)}))
+	expires := time.Now().Add(time.Hour)
+	err = registerWorktreeExpiration(t.Context(), git.New(repo), reg, dst, generation, "fork", &expires)
+	require.ErrorIs(t, err, worktree.ErrRegistryOwnershipChanged)
+}

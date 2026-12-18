@@ -301,7 +301,8 @@ func (m *Manager) createWithTakes(ctx context.Context, opts CreateOptions) (shar
 	if err != nil {
 		return result, nil, fmt.Errorf("capture --take: %w", err)
 	}
-	opts.baseRef, opts.RequireGeneration = before.head, true
+	opts.Base, opts.RequireGeneration = before.head, true
+	opts.markLocal, _ = SourceLocal(ctx, root)
 	result, err = m.createGit(ctx, opts)
 	if err != nil {
 		return result, nil, err

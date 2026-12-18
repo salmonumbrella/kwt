@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -21,7 +22,9 @@ import (
 type CreateOptions struct {
 	Branch, Path, Source string
 	Takes                []string
-	baseRef              string
+	Base                 string
+	markLocal            bool
+	RetainFailed         bool
 	// HandoffBase creates a new unreviewed branch at an already verified local commit.
 	HandoffBase                             string
 	NewBranch, RequireGeneration, SkipSetup bool
@@ -30,6 +33,13 @@ type CreateOptions struct {
 // Create keeps naming, registry provenance, and warning-only setup in kwt.
 // Git acquisition and cleanup authority belong to the shared lifecycle.
 func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.CreateResult, error) {
+	if opts.Base != "" && (opts.Source != "" || opts.HandoffBase != "" || len(opts.Takes) != 0 || !opts.NewBranch) {
+		return shared.CreateResult{}, errors.New("base requires a fresh branch without other sources")
+	}
+	if opts.RetainFailed && opts.Base == "" && opts.HandoffBase == "" {
+		return shared.CreateResult{}, errors.New("retain failed requires a base")
+	}
+	opts.markLocal = opts.Source == "" && opts.HandoffBase == "" && opts.NewBranch && len(opts.Takes) == 0
 	path, err := m.preparePath(opts.Path, opts.Branch, nil)
 	if err != nil {
 		return shared.CreateResult{}, err
@@ -93,7 +103,7 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 	}
 	req := shared.CreateRequest{Git: managed.CreateWorktreeOptions{Path: opts.Path, Branch: opts.Branch, Mode: managed.CheckoutNewBranch}, Identity: shared.IdentityPolicy{FileName: "kwt-generation", Generate: true}}
 	if !isolated {
-		req.Git.BaseRef = opts.baseRef
+		req.Git.BaseRef = opts.Base
 		if req.Git.BaseRef == "" {
 			req.Git.BaseRef, err = defaultWorktreeBase(ctx, repo, execution)
 			if err != nil {
@@ -102,6 +112,11 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 		}
 		req.Serialization = shared.CreateHookReentrant
 		result, err = repo.Create(ctx, req)
+		if err == nil && opts.markLocal && result.IdentityValue != "" {
+			if e := markLocalOrigin(ctx, repo, result.Path, result.IdentityValue); e != nil {
+				fmt.Fprintf(os.Stderr, "warning: could not record local worktree origin: %v\n", e)
+			}
+		}
 		if errors.Is(err, shared.ErrIdentityUnavailable) && !opts.RequireGeneration && ctx.Err() == nil {
 			return result, nil
 		}
@@ -125,7 +140,7 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 		}
 		var createErr error
 		result, createErr = scope.Create(ctx, req)
-		if createErr == nil || errors.Is(createErr, shared.ErrIdentityUnavailable) || (result.Path == "" && result.OwnedBranch == "") {
+		if createErr == nil || opts.RetainFailed || errors.Is(createErr, shared.ErrIdentityUnavailable) || (result.Path == "" && result.OwnedBranch == "") {
 			return createErr
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -143,11 +158,20 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions) (string, error) {
 	const remoteRef = "refs/kwt/origin/default"
 	_, remoteErr := execution.Runner.Output(ctx, execution.Path, "fetch", "origin", "+HEAD:"+remoteRef)
+	ref, err := localDefaultBase(ctx, repo, execution)
+	if err != nil {
+		return "", fmt.Errorf("could not resolve default worktree base: remote default unavailable (%v); %w", remoteErr, err)
+	}
+	return ref, nil
+}
+
+func localDefaultBase(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions) (string, error) {
+	const remoteRef = "refs/kwt/origin/default"
 	exists := func(ref string) bool {
 		_, err := execution.Runner.Output(ctx, execution.Path, "show-ref", "--verify", "--quiet", ref)
 		return err == nil
 	}
-	if remoteErr == nil && exists(remoteRef) {
+	if exists(remoteRef) {
 		return remoteRef, nil
 	}
 	for _, branch := range []string{"main", "master"} {
@@ -169,7 +193,7 @@ func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	return "", fmt.Errorf("could not resolve default worktree base: remote default unavailable (%v); no local main, master, or primary worktree branch (%v)", remoteErr, primaryErr)
+	return "", fmt.Errorf("no local main, master, or primary worktree branch (%v)", primaryErr)
 }
 
 func primaryWorktreeBranch(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions) (string, error) {

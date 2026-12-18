@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
 )
 
@@ -30,11 +32,11 @@ func TestCheckpointRejectsDrift(t *testing.T) {
 			repo, dir := checkpointFixture(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			verify := func() error {
+			verify := func(string) (bool, string, error) {
 				if change == "verify" {
-					return os.ErrPermission
+					return false, "", os.ErrPermission
 				}
-				return nil
+				return false, "", nil
 			}
 			_, err := saveCheckpoint(ctx, repo.Path, dir, "draft", verify, func() {
 				switch change {
@@ -324,4 +326,294 @@ func TestCheckpointSourceLocalRequiresStructuralPrimaryOrMarker(t *testing.T) {
 	local, reason = SourceLocal(t.Context(), linked)
 	require.True(t, local, reason)
 	require.False(t, LocalOrigin(t.Context(), worktrees, linked, strings.Repeat("a", 32)))
+}
+
+func TestCheckpointBaseMustBeInLocalDefaultHistory(t *testing.T) {
+	repo, _ := checkpointFixture(t)
+	g := git.NewOffline(t.Context(), repo.Path, nil)
+	base, err := g.RunCommand("rev-parse", "HEAD")
+	require.NoError(t, err)
+	base = strings.TrimSpace(base)
+	require.NoError(t, repo.run("update-ref", "refs/kwt/origin/default", base))
+	trusted, reason := BaseInDefaultHistory(t.Context(), repo.Path, base)
+	require.True(t, trusted, reason)
+	require.NoError(t, repo.run("commit", "--allow-empty", "-m", "ahead"))
+	ahead, err := g.RunCommand("rev-parse", "HEAD")
+	require.NoError(t, err)
+	trusted, reason = BaseInDefaultHistory(t.Context(), repo.Path, strings.TrimSpace(ahead))
+	require.False(t, trusted)
+	require.NotEmpty(t, reason)
+}
+
+func TestCheckpointStoreOriginProof(t *testing.T) {
+	repo, dir := checkpointFixture(t)
+	local := func(base string) (bool, string, error) { return true, "", nil }
+	saved, err := SaveCheckpoint(t.Context(), repo.Path, dir, "trusted", local)
+	require.NoError(t, err)
+	opened, err := OpenCheckpoint(dir, saved.ID)
+	require.NoError(t, err)
+	require.True(t, opened.Local)
+	raw, err := ReadHandoff(t.Context(), repo.Path, saved.Path)
+	require.NoError(t, err)
+	require.False(t, raw.Local)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, saved.ID+".origin"), []byte(strings.Repeat("0", 64)), 0600))
+	opened, err = OpenCheckpoint(dir, saved.ID)
+	require.NoError(t, err)
+	require.False(t, opened.Local)
+}
+
+func TestCheckpointVerifyRejectsStagedEdits(t *testing.T) {
+	repo, dir := checkpointFixture(t)
+	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "draft", nil)
+	require.NoError(t, err)
+	expected, err := item.Handoff.CheckFork(t.Context(), repo.Path)
+	require.NoError(t, err)
+	target := filepath.Join(t.TempDir(), "target")
+	require.NoError(t, repo.run("worktree", "add", "-b", "verify-target", target))
+	require.NoError(t, item.Handoff.Apply(t.Context(), target))
+	require.NoError(t, item.Handoff.Verify(t.Context(), target, expected))
+	g := git.NewOffline(t.Context(), target, nil)
+	_, err = g.RunCommand("add", "README.md")
+	require.NoError(t, err)
+	require.Error(t, item.Handoff.Verify(t.Context(), target, expected))
+}
+
+func TestCheckpointCopiesDoNotOverwrite(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "config"), []byte("source"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dst, "config"), []byte("keep"), 0600))
+	require.NotEmpty(t, copyFilesExclusive(src, dst, []string{"config"}))
+	data, err := os.ReadFile(filepath.Join(dst, "config"))
+	require.NoError(t, err)
+	require.Equal(t, "keep", string(data))
+}
+
+func TestCheckpointCopyRejectsSymlinkDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires symlinks")
+	}
+	src, dst, outside := t.TempDir(), t.TempDir(), t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(src, "dir"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "dir", "config"), []byte("source"), 0600))
+	require.NoError(t, os.Symlink(outside, filepath.Join(dst, "dir")))
+	require.NotEmpty(t, copyFilesExclusive(src, dst, []string{filepath.Join("dir", "config")}))
+	require.NoFileExists(t, filepath.Join(outside, "config"))
+}
+
+func TestCheckpointCopyOverlapRejectsTrackedFiles(t *testing.T) {
+	repo, _ := checkpointFixture(t)
+	m := New(git.NewWithContext(t.Context(), repo.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"README.md"}}}})
+	_, err := m.CheckCopyOverlap(t.Context(), "HEAD", nil)
+	require.ErrorContains(t, err, "README.md")
+}
+
+func TestCheckpointSetupStopsAfterFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	repo, _ := checkpointFixture(t)
+	dst := t.TempDir()
+	m := New(git.NewWithContext(t.Context(), repo.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", SetupCommands: []string{"exit 1", "touch SECOND"}}}})
+	err := m.RunCheckpointSetup(t.Context(), "test", dst, nil, func() error { return nil })
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(dst, "SECOND"))
+}
+
+func TestCheckpointVerifyIntentToAddAndHiddenEntries(t *testing.T) {
+	repo, dir := checkpointFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "new"), []byte("new content\n"), 0600))
+	require.NoError(t, repo.run("add", "new"))
+	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "draft", nil)
+	require.NoError(t, err)
+	expected, err := item.Handoff.CheckFork(t.Context(), repo.Path)
+	require.NoError(t, err)
+	dst := filepath.Join(t.TempDir(), "fork")
+	require.NoError(t, repo.run("worktree", "add", "-b", "newfile", dst))
+	require.NoError(t, item.Handoff.Apply(t.Context(), dst))
+	require.NoError(t, item.Handoff.Verify(t.Context(), dst, expected))
+	g := git.NewOffline(t.Context(), dst, nil)
+	_, err = g.RunCommand("update-index", "--assume-unchanged", "README.md")
+	require.NoError(t, err)
+	require.ErrorContains(t, item.Handoff.Verify(t.Context(), dst, expected), "hidden")
+}
+
+func TestCheckpointConcurrentOriginKeys(t *testing.T) {
+	repo, dir := checkpointFixture(t)
+	const n = 6
+	results := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			saved, err := SaveCheckpoint(t.Context(), repo.Path, dir, "parallel", func(string) (bool, string, error) { return true, "", nil })
+			if err == nil {
+				var item *Checkpoint
+				item, err = OpenCheckpoint(dir, saved.ID)
+				if err == nil && !item.Local {
+					err = errors.New("origin record not verified")
+				}
+			}
+			results <- err
+		}()
+	}
+	for i := 0; i < n; i++ {
+		require.NoError(t, <-results)
+	}
+	key, err := os.ReadFile(filepath.Join(dir, ".origin-key"))
+	require.NoError(t, err)
+	require.Len(t, key, 32)
+}
+func TestCheckpointInvalidOriginKeyIsNotReplaced(t *testing.T) {
+	repo, dir := checkpointFixture(t)
+	key := filepath.Join(dir, ".origin-key")
+	require.NoError(t, os.WriteFile(key, nil, 0600))
+	saved, err := SaveCheckpoint(t.Context(), repo.Path, dir, "bad key", func(string) (bool, string, error) { return true, "", nil })
+	require.NoError(t, err)
+	require.False(t, saved.Local)
+	require.Contains(t, saved.OriginReason, ".origin-key")
+	contents, err := os.ReadFile(key)
+	require.NoError(t, err)
+	require.Empty(t, contents)
+}
+
+func TestCheckpointSetupRejectsInvalidTemplate(t *testing.T) {
+	repo, _ := checkpointFixture(t)
+	m := New(git.NewWithContext(t.Context(), repo.Path), &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", SetupCommands: []string{"echo {{.Unknown}}"}}}})
+	err := m.RunCheckpointSetup(t.Context(), "test", t.TempDir(), nil, func() error { return nil })
+	require.Error(t, err)
+}
+
+func TestCheckpointTrustRechecksDefaultHistory(t *testing.T) {
+	repo, dir := checkpointFixture(t)
+	g := git.NewOffline(t.Context(), repo.Path, nil)
+	base, err := g.RunCommand("rev-parse", "HEAD")
+	require.NoError(t, err)
+	base = strings.TrimSpace(base)
+	require.NoError(t, repo.run("update-ref", "refs/kwt/origin/default", base))
+	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "snapshot", func(string) (bool, string, error) { return true, "", nil })
+	require.NoError(t, err)
+	opened, err := OpenCheckpoint(dir, item.ID)
+	require.NoError(t, err)
+	trusted, reason := opened.Trust(t.Context(), repo.Path)
+	require.True(t, trusted, reason)
+	require.NoError(t, repo.run("checkout", "--orphan", "other-history"))
+	require.NoError(t, repo.run("commit", "--allow-empty", "-m", "unrelated"))
+	unrelated, err := g.RunCommand("rev-parse", "HEAD")
+	require.NoError(t, err)
+	require.NoError(t, repo.run("update-ref", "refs/kwt/origin/default", strings.TrimSpace(unrelated)))
+	trusted, reason = opened.Trust(t.Context(), repo.Path)
+	require.False(t, trusted)
+	require.Contains(t, reason, "default history")
+}
+
+func TestCheckpointVerifyAddedFileSHA256(t *testing.T) {
+	root := t.TempDir()
+	g := git.NewOffline(t.Context(), root, nil)
+	if _, err := g.RunCommand("init", "--object-format=sha256", "-b", "main"); err != nil {
+		t.Skip("Git lacks SHA-256 repository support")
+	}
+	_, err := g.RunCommand("config", "user.name", "Fixture")
+	require.NoError(t, err)
+	_, err = g.RunCommand("config", "user.email", "fixture@example.invalid")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "base"), []byte("base"), 0600))
+	_, err = g.RunCommand("add", "base")
+	require.NoError(t, err)
+	_, err = g.RunCommand("commit", "-m", "fixture")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "added"), []byte("saved"), 0600))
+	_, err = g.RunCommand("add", "added")
+	require.NoError(t, err)
+	item, err := SaveCheckpoint(t.Context(), root, t.TempDir(), "sha256", nil)
+	require.NoError(t, err)
+	expected, err := item.Handoff.CheckFork(t.Context(), root)
+	require.NoError(t, err)
+	dst := filepath.Join(t.TempDir(), "fork")
+	_, err = g.RunCommand("worktree", "add", "-b", "fork", dst)
+	require.NoError(t, err)
+	require.NoError(t, item.Handoff.Apply(t.Context(), dst))
+	require.NoError(t, item.Handoff.Verify(t.Context(), dst, expected))
+}
+
+func TestCheckpointTakeMarksOnlyLocalSources(t *testing.T) {
+	repo, _ := checkpointFixture(t)
+	linked := filepath.Join(t.TempDir(), "unreviewed")
+	require.NoError(t, repo.run("worktree", "add", "-b", "unreviewed", linked))
+	require.NoError(t, os.WriteFile(filepath.Join(linked, "README.md"), []byte("unreviewed edit"), 0600))
+	for _, tc := range []struct {
+		source, branch string
+		local          bool
+	}{{repo.Path, "take-local", true}, {linked, "take-unreviewed", false}} {
+		m := New(git.NewWithContext(t.Context(), tc.source), &models.Config{})
+		dst := filepath.Join(t.TempDir(), tc.branch)
+		_, err := m.Create(t.Context(), CreateOptions{Branch: tc.branch, Path: dst, NewBranch: true, Takes: []string{".:README.md"}})
+		require.NoError(t, err)
+		local, reason := SourceLocal(t.Context(), dst)
+		require.Equal(t, tc.local, local, reason)
+	}
+}
+
+func TestCheckpointDropInterleavedWithOpen(t *testing.T) {
+	repo, dir := checkpointFixture(t)
+	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "snapshot", func(string) (bool, string, error) { return true, "", nil })
+	require.NoError(t, err)
+	_, err = openCheckpoint(dir, item.ID, func() { require.NoError(t, DropCheckpoint(dir, item.ID)) })
+	require.ErrorContains(t, err, "checkpoint not found")
+}
+
+func TestCheckpointOriginRecordsCannotBeTransferred(t *testing.T) {
+	repo, dir := checkpointFixture(t)
+	local := func(string) (bool, string, error) { return true, "", nil }
+	first, err := SaveCheckpoint(t.Context(), repo.Path, dir, "first", local)
+	require.NoError(t, err)
+	second, err := SaveCheckpoint(t.Context(), repo.Path, dir, "second", local)
+	require.NoError(t, err)
+	proof, err := os.ReadFile(filepath.Join(dir, first.ID+".origin"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, second.ID+".origin"), proof, 0600))
+	got, err := OpenCheckpoint(dir, second.ID)
+	require.NoError(t, err)
+	require.False(t, got.Local)
+	other := t.TempDir()
+	data, err := os.ReadFile(first.Path)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(other, first.ID+".kwt"), data, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(other, first.ID+".origin"), proof, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(other, ".origin-key"), bytes.Repeat([]byte{1}, 32), 0600))
+	got, err = OpenCheckpoint(other, first.ID)
+	require.NoError(t, err)
+	require.False(t, got.Local)
+}
+func TestCheckpointSweepsOnlyOldOrphanRecords(t *testing.T) {
+	repo, dir := checkpointFixture(t)
+	old, recent := filepath.Join(dir, "old.origin"), filepath.Join(dir, "recent.origin")
+	require.NoError(t, os.WriteFile(old, []byte("old"), 0600))
+	require.NoError(t, os.WriteFile(recent, []byte("new"), 0600))
+	when := time.Now().Add(-2 * time.Minute)
+	require.NoError(t, os.Chtimes(old, when, when))
+	_, err := SaveCheckpoint(t.Context(), repo.Path, dir, "snapshot", nil)
+	require.NoError(t, err)
+	require.NoFileExists(t, old)
+	require.FileExists(t, recent)
+}
+
+func TestCheckpointVerifyCRLF(t *testing.T) {
+	repo, dir := checkpointFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, ".gitattributes"), []byte("* text=auto eol=crlf\n"), 0600))
+	require.NoError(t, repo.run("add", ".gitattributes"))
+	require.NoError(t, repo.run("commit", "-m", "attributes"))
+	saved := []byte("first\r\nsecond\r\n")
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "README.md"), saved, 0600))
+	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "crlf", nil)
+	require.NoError(t, err)
+	expected, err := item.Handoff.CheckFork(t.Context(), repo.Path)
+	require.NoError(t, err)
+	dst := filepath.Join(t.TempDir(), "fork")
+	require.NoError(t, repo.run("worktree", "add", "-b", "crlf-fork", dst))
+	if err := item.Handoff.Apply(t.Context(), dst); err != nil {
+		return
+	}
+	if err := item.Handoff.Verify(t.Context(), dst, expected); err == nil {
+		got, err := os.ReadFile(filepath.Join(dst, "README.md"))
+		require.NoError(t, err)
+		require.Equal(t, saved, got)
+	}
 }

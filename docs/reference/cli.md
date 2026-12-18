@@ -410,8 +410,9 @@ control-path quoting or the SSH/SFTP `-p` versus `-P` distinction.
 ## `kwt add` and `kwt branches`
 
 When `kwt add -b` creates a branch, it fetches `origin` and starts from its
-default branch. If that remote base is unavailable, it falls back to local
-`main`, then `master`, then the branch checked out in the primary worktree.
+default branch. If the fetch fails, it uses the previously fetched default
+ref if present, then local `main`, `master`, or the branch checked out in the
+primary worktree.
 
 To start at the current checkout's `HEAD` and bring selected changes along,
 repeat `--take` with `-b`:
@@ -688,20 +689,40 @@ publish the bundle path, patch content, or omitted untracked file names.
 
 `kwt checkpoint list` lists checkpoints newest first, `kwt checkpoint show ID` checks whether the current checkout can use one (and also shows metadata outside a checkout), and `kwt checkpoint drop ID` deletes it. Times are file modification times, so copying a file can change its displayed time. An interrupted save can leave a `save-*.tmp` file in the store; it can be deleted by hand.
 
-To start several agents from the same saved edits, copy the path printed by
-`kwt checkpoint show ID` and import it once per new branch:
+To start independent agents from the same saved edits, use a new branch for
+each fork:
 
 ```sh
-kwt handoff import --dry-run /path/from/checkpoint-show.kwt
-kwt handoff import /path/from/checkpoint-show.kwt agent-one
-kwt handoff import /path/from/checkpoint-show.kwt agent-two
-kwt handoff import /path/from/checkpoint-show.kwt agent-three
+kwt add -b agent-one --checkpoint ID --no-launch
+kwt add -b agent-two --checkpoint ID --no-launch
 ```
 
-Each import creates a fresh worktree at the checkpoint's base with the saved
-edits unstaged. The checkpoint remains available for reuse. Review each new
-checkout before starting an agent. The project and base requirements described
-under `kwt handoff` apply; local-identity checkpoints follow the rule below.
+`--checkpoint` requires `-b` and cannot be combined with `--take`, `--from`,
+`-i` or `-f`. Each fork starts at the saved base with its tracked edits
+unstaged. `checkpoint show` reports whether its origin is local or unreviewed
+and why. Local forks run repository setup and may launch after the edits are
+verified. Unreviewed forks skip copying, setup, and automatic launch; inspect
+them before running `kwt open`.
+
+A fork is local only when the checkpoint was saved in the primary checkout or
+in a worktree created from local sources by this version of kwt, the base is in
+the project's local default history, and the store has its origin record.
+Older worktrees and checkpoints, copied checkpoint files, imports even after
+`kwt open`, and commits ahead of the default history are unreviewed. So are
+checkpoints saved after checking out a PR or merging remote content when their
+base is outside default history. If `git pull` advances the primary checkout
+beyond kwt's cached default ref, saves remain unreviewed until a plain
+`kwt add -b` refreshes it.
+
+The worktree marker and keyed store record protect against accidental transfer,
+not another process running as the same user. Copying the whole checkpoint
+store also copies its key and records, including in backups and dotfile sync.
+
+Fork verification checks the index and worktree separately, and refuses
+assume-unchanged and skip-worktree entries. If creation fails, kwt removes a
+fork only when it can establish that it has not been changed. Otherwise it
+keeps the worktree and branch and prints inspection and non-forcing removal
+commands. A launch failure also leaves the verified worktree available.
 
 Save runs its Git commands with a minimal environment, including the registration and status inspections before and after capture. A clean filter that needs another environment variable runs without it. `kwt changes` and other status callers retain their normal environment. This restriction is not a sandbox.
 

@@ -1,10 +1,12 @@
 package worktree
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
 	"go.kenn.io/kwt/internal/filesystem"
@@ -132,4 +134,52 @@ func copyFileStream(srcPath, dstPath string, openSrc func() (io.ReadCloser, erro
 		return fmt.Errorf("copy %q to %q: %w", srcPath, dstPath, err)
 	}
 	return nil
+}
+
+// copyFilesExclusive never overwrites a destination or follows an existing
+// symlink in the destination hierarchy.
+func copyFilesExclusive(srcRoot, dstRoot string, matches []string) []error {
+	root, err := os.OpenRoot(dstRoot)
+	if err != nil {
+		return []error{err}
+	}
+	defer root.Close()
+	var errs []error
+	for _, name := range matches {
+		src := filepath.Join(srcRoot, name)
+		info, err := os.Stat(src)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		dir := filepath.Dir(name)
+		parts := strings.Split(dir, string(filepath.Separator))
+		current := "."
+		for _, part := range parts {
+			if part == "." {
+				continue
+			}
+			current = filepath.Join(current, part)
+			fi, e := root.Lstat(current)
+			if errors.Is(e, os.ErrNotExist) {
+				e = root.Mkdir(current, 0755)
+			} else if e == nil && !fi.IsDir() {
+				e = fmt.Errorf("copy destination component %q is not a directory", current)
+			}
+			if e != nil {
+				err = e
+				break
+			}
+		}
+		if err == nil {
+			err = copyFileStream(src, name, func() (io.ReadCloser, error) { return os.Open(src) }, func() (io.WriteCloser, error) { return root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0666) })
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
 }

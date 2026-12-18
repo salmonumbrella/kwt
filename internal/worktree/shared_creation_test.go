@@ -38,6 +38,8 @@ func TestManagerCreationReturnsSharedAcquisition(t *testing.T) {
 	require.NoError(t, err)
 	require.DirExists(t, result.Path)
 	require.NotEmpty(t, result.IdentityValue)
+	local, reason := SourceLocal(t.Context(), result.Path)
+	require.True(t, local, reason)
 	require.Equal(t, "topic", result.OwnedBranch)
 	observed, err := openSharedWorktrees(t, git.New(root)).ReadIdentity(t.Context(), result.Path, "kwt-generation")
 	require.NoError(t, err)

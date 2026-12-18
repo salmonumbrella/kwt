@@ -30,7 +30,10 @@ type Handoff struct {
 	Size      int    `json:"size"`
 	Label     string `json:"label,omitempty"`
 	Untracked int    `json:"untracked,omitempty"`
+	Local     bool   `json:"-"`
+	digest    [sha256.Size]byte
 	patch     []byte
+	expected  *CheckpointDelta
 }
 
 func handoffProject(g *git.Git) (string, error) {
@@ -101,6 +104,7 @@ func readBundle(r io.Reader) (*Handoff, error) {
 	if _, err := reader.ReadByte(); err != io.EOF {
 		return nil, errors.New("trailing handoff bytes")
 	}
+	b.digest = want
 	return &b, nil
 }
 
@@ -140,9 +144,16 @@ func (b *patchBuffer) Write(p []byte) (int, error) {
 }
 
 func handoffDiff(ctx context.Context, g *git.Git, base string) ([]byte, error) {
+	return handoffDiffIndex(ctx, g, base, nil, false)
+}
+
+func handoffDiffIndex(ctx context.Context, g *git.Git, base string, env map[string]string, cached bool) ([]byte, error) {
 	args := []string{"-c", "core.quotePath=true", "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules=none"}
+	if cached {
+		args = append(args, "--cached")
+	}
 	var dst patchBuffer
-	if err := g.RunToWriterWithEnvironment(&dst, nil, append(args, base, "--")...); err != nil {
+	if err := g.RunToWriterWithEnvironment(&dst, env, append(args, base, "--")...); err != nil {
 		return nil, handoffCommandError(ctx, err, "cannot generate handoff patch")
 	}
 	return dst.buf.Bytes(), nil
@@ -317,7 +328,7 @@ func validateHandoff(ctx context.Context, root string, b *Handoff) (*Handoff, er
 	if err := b.apply(g, env, "--cached"); err != nil {
 		return nil, err
 	}
-	raw, err := handoffOutput(ctx, g, nil, env, "diff-index", "--cached", "--raw", "-z", "--no-renames", b.Base, "--")
+	raw, err := handoffOutput(ctx, g, nil, env, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", b.Base, "--")
 	if err != nil {
 		return nil, handoffCommandError(ctx, err, "cannot inspect handoff edits")
 	}
@@ -325,7 +336,85 @@ func validateHandoff(ctx context.Context, root string, b *Handoff) (*Handoff, er
 		return nil, err
 	}
 
+	patch, err := handoffDiffIndex(ctx, g, b.Base, env, true)
+	if err != nil {
+		return nil, err
+	}
+	b.expected = &CheckpointDelta{raw: raw, patch: patch}
 	return b, nil
+}
+
+type CheckpointDelta struct{ raw, patch []byte }
+
+func (b *Handoff) CheckFork(ctx context.Context, root string) (*CheckpointDelta, error) {
+	_, err := validateHandoff(ctx, root, b)
+	if err != nil {
+		return nil, err
+	}
+	return b.expected, nil
+}
+
+func (b *Handoff) Verify(ctx context.Context, root string, expected *CheckpointDelta) error {
+	if expected == nil {
+		return errors.New("missing expected checkpoint delta")
+	}
+	g := git.NewOffline(ctx, root, nil)
+	head, err := g.RunCommand("rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil || strings.TrimSpace(head) != b.Base {
+		return errors.New("checkpoint checkout HEAD changed")
+	}
+	unmerged, err := handoffOutput(ctx, g, nil, nil, "ls-files", "-u", "-z")
+	if err != nil || len(unmerged) != 0 {
+		return errors.New("checkpoint index has unmerged entries")
+	}
+	flags, err := handoffOutput(ctx, g, nil, nil, "ls-files", "-v", "-z")
+	if err != nil {
+		return err
+	}
+	for _, entry := range bytes.Split(flags, []byte{0}) {
+		if len(entry) >= 3 && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') {
+			return errors.New("checkpoint index has hidden entries")
+		}
+	}
+	raw, err := handoffOutput(ctx, g, nil, nil, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", b.Base, "--")
+	if err != nil {
+		return err
+	}
+	added := map[string]string{}
+	for rest := expected.raw; len(rest) > 0; {
+		meta, tail, ok := bytes.Cut(rest, []byte{0})
+		name, next, found := bytes.Cut(tail, []byte{0})
+		if !ok || !found {
+			return errors.New("invalid expected delta")
+		}
+		fields := strings.Fields(strings.TrimPrefix(string(meta), ":"))
+		if len(fields) == 5 && fields[4] == "A" {
+			added[string(name)] = fields[1]
+		}
+		rest = next
+	}
+	empty, err := handoffOutput(ctx, g, bytes.NewReader(nil), nil, "hash-object", "-t", "blob", "--stdin")
+	if err != nil {
+		return err
+	}
+	emptyID := strings.TrimSpace(string(empty))
+	for rest := raw; len(rest) > 0; {
+		meta, tail, ok := bytes.Cut(rest, []byte{0})
+		name, next, found := bytes.Cut(tail, []byte{0})
+		fields := strings.Fields(strings.TrimPrefix(string(meta), ":"))
+		if !ok || !found || len(fields) != 5 || fields[4] != "A" || strings.Trim(fields[2], "0") != "" || fields[3] != emptyID || added[string(name)] != fields[1] {
+			return errors.New("checkpoint index contains staged changes")
+		}
+		rest = next
+	}
+	patch, err := handoffDiff(ctx, g, b.Base)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(patch, expected.patch) {
+		return errors.New("checkpoint worktree differs from saved edits")
+	}
+	return nil
 }
 
 func (b *Handoff) apply(g *git.Git, env map[string]string, extra ...string) error {
@@ -349,4 +438,19 @@ func errContext(err error) error {
 // Apply writes unstaged changes only after the caller verifies the checkout.
 func (b *Handoff) Apply(ctx context.Context, dir string) error {
 	return b.apply(git.NewOffline(ctx, dir, nil), nil, "--intent-to-add")
+}
+
+// Paths reports the validated paths in this delta.
+func (d *CheckpointDelta) Paths() []string {
+	var paths []string
+	for raw := d.raw; len(raw) > 0; {
+		_, rest, ok := bytes.Cut(raw, []byte{0})
+		name, tail, found := bytes.Cut(rest, []byte{0})
+		if !ok || !found {
+			break
+		}
+		paths = append(paths, string(name))
+		raw = tail
+	}
+	return paths
 }

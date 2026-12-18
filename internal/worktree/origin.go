@@ -15,6 +15,15 @@ const localOriginMarker = "kwt-local-origin"
 // SourceLocal only recognizes a structural primary checkout or an identity-bound
 // marker. Absence of an unreviewed registry entry is never evidence of origin.
 func SourceLocal(ctx context.Context, root string) (bool, string) {
+	return sourceLocal(ctx, root, nil)
+}
+
+// SourceLocalAtGeneration binds a linked source to the generation observed by the caller.
+func SourceLocalAtGeneration(ctx context.Context, root, generation string) (bool, string) {
+	return sourceLocal(ctx, root, &generation)
+}
+
+func sourceLocal(ctx context.Context, root string, observed *string) (bool, string) {
 	g := git.NewOffline(ctx, root, nil)
 	top, err := g.GetRepositoryPath()
 	if err != nil {
@@ -46,7 +55,7 @@ func SourceLocal(ctx context.Context, root string) (bool, string) {
 		return false, "cannot inspect source identity"
 	}
 	generation, err := repo.ReadIdentity(ctx, root, "kwt-generation")
-	if err == nil && LocalOrigin(ctx, repo, root, generation) {
+	if err == nil && (observed == nil || generation == *observed) && LocalOrigin(ctx, repo, root, generation) {
 		return true, ""
 	}
 	return false, "source lacks local creation provenance"
@@ -74,4 +83,25 @@ func markLocalOrigin(ctx context.Context, repo *shared.Repository, path, generat
 		_, err := scope.EnsureIdentity(ctx, path, shared.IdentityPolicy{FileName: localOriginMarker, Value: generation})
 		return err
 	})
+}
+
+// BaseInDefaultHistory proves ancestry against the same offline default used by add.
+func BaseInDefaultHistory(ctx context.Context, root, base string) (bool, string) {
+	g := git.NewOffline(ctx, root, nil)
+	execution, err := g.WorktreeExecution(nil, nil)
+	if err != nil {
+		return false, "cannot inspect default history"
+	}
+	repo, err := git.OpenWorktrees(ctx, execution)
+	if err != nil {
+		return false, "cannot inspect default history"
+	}
+	ref, err := localDefaultBase(ctx, repo, execution)
+	if err != nil {
+		return false, "cannot resolve default history"
+	}
+	if _, err = execution.Runner.Output(ctx, execution.Path, "merge-base", "--is-ancestor", base, ref); err != nil {
+		return false, "base is not in the project's default history"
+	}
+	return true, ""
 }

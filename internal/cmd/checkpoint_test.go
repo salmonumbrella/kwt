@@ -6,12 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
-
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +20,10 @@ import (
 	"github.com/stretchr/testify/require"
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/worktree"
+	"go.kenn.io/kwt/pkg/models"
+	shared "go.kenn.io/kwt/worktree"
 )
 
 func TestCheckpointSubprocess(t *testing.T) {
@@ -83,6 +87,7 @@ func TestCheckpointSubprocess(t *testing.T) {
 	var shown map[string]any
 	require.NoError(t, json.Unmarshal(run("show", result.ID), &shown))
 	require.Equal(t, "ok", shown["check"])
+	require.Equal(t, "local", shown["origin"])
 	outside := t.TempDir()
 	out, diag, err := runInventoryCommand(t, binary, home, outside, "checkpoint", "--json", "show", result.ID)
 	require.NoError(t, err, "%s %s", out, diag)
@@ -101,6 +106,7 @@ func TestCheckpointSubprocess(t *testing.T) {
 	require.NoError(t, json.Unmarshal(list[0], &listedItem))
 	require.NotEmpty(t, secondItem["note"])
 	delete(secondItem, "note")
+	delete(secondItem, "origin")
 	require.Equal(t, secondItem, listedItem)
 	out, _, err = runInventoryCommand(t, binary, home, root, "checkpoint", "show", result.ID)
 	require.Error(t, err)
@@ -263,4 +269,261 @@ func TestCheckpointInspectionFiltersEnvironment(t *testing.T) {
 	data, err := os.ReadFile(item.Path)
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "fixture-secret")
+}
+
+func TestCheckpointForkPreservesCapturedEdits(t *testing.T) {
+	source, _ := handoffFixture(t)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
+	item, err := worktree.SaveCheckpoint(t.Context(), source, dir, "snapshot", nil)
+	require.NoError(t, err)
+	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("later\n"), 0644))
+	require.NoError(t, worktree.DropCheckpoint(dir, item.ID))
+	cfg := &models.Config{Worktree: models.WorktreeConfig{BaseDir: t.TempDir(), AutoMkdir: true}}
+	manager := worktree.New(git.NewWithContext(t.Context(), source), cfg)
+	for _, branch := range []string{"fork-one", "fork-two"} {
+		target := filepath.Join(t.TempDir(), branch)
+		result, err := forkCheckpoint(t.Context(), manager, source, branch, target, item.Handoff, false, expected)
+		require.NoError(t, err)
+		data, err := os.ReadFile(filepath.Join(result.Path, "README.md"))
+		require.NoError(t, err)
+		require.Equal(t, "saved\n", string(data))
+		require.Empty(t, runTUITestGitOutput(t, result.Path, "diff", "--cached", "--name-only"))
+	}
+}
+
+func TestCheckpointForkCLI(t *testing.T) {
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, _ := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "README.md"), []byte("captured\n"), 0644))
+	out, diag, err := runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "save", "--label", "repro")
+	require.NoError(t, err, "%s %s", out, diag)
+	var saved struct{ ID string }
+	require.NoError(t, json.Unmarshal(out, &saved))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "README.md"), []byte("later\n"), 0644))
+	dst := filepath.Join(t.TempDir(), "fork")
+	out, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "--checkpoint", saved.ID, "--no-launch", "fork-cli", dst)
+	require.NoError(t, err, "%s %s", out, diag)
+	data, err := os.ReadFile(filepath.Join(dst, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "captured\n", string(data))
+	require.Empty(t, runTUITestGitOutput(t, dst, "diff", "--cached", "--name-only"))
+}
+
+func TestCheckpointForkKeepsEditsWhenSetupFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	source, _ := handoffFixture(t)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
+	item, err := worktree.SaveCheckpoint(t.Context(), source, dir, "snapshot", nil)
+	require.NoError(t, err)
+	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	require.NoError(t, err)
+	dst := filepath.Join(t.TempDir(), "fork")
+	cfg := &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", SetupCommands: []string{"echo fixture > SETUP; exit 1"}}}}
+	manager := worktree.New(git.NewWithContext(t.Context(), source), cfg)
+	_, err = forkCheckpoint(t.Context(), manager, source, "kept", dst, item.Handoff, true, expected)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), dst)
+	require.Contains(t, err.Error(), "kwt remove --if-generation")
+	require.NotContains(t, err.Error(), "--force-delete-branch")
+	data, readErr := os.ReadFile(filepath.Join(dst, "README.md"))
+	require.NoError(t, readErr)
+	require.Equal(t, "saved\n", string(data))
+	require.FileExists(t, filepath.Join(dst, "SETUP"))
+}
+
+func TestCheckpointForkCopyConflictAndUnreviewedSetup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	source, _ := handoffFixture(t)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
+	item, err := worktree.SaveCheckpoint(t.Context(), source, dir, "snapshot", nil)
+	require.NoError(t, err)
+	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	require.NoError(t, err)
+	cfg := &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"README.md"}, SetupUnreviewedCheckouts: true, SetupCommands: []string{"touch SETUP"}}}}
+	manager := worktree.New(git.NewWithContext(t.Context(), source), cfg)
+	dst := filepath.Join(t.TempDir(), "blocked")
+	_, err = forkCheckpoint(t.Context(), manager, source, "blocked", dst, item.Handoff, true, expected)
+	require.ErrorContains(t, err, "copy_files")
+	require.NoDirExists(t, dst)
+	dst = filepath.Join(t.TempDir(), "unreviewed")
+	_, err = forkCheckpoint(t.Context(), manager, source, "unreviewed", dst, item.Handoff, false, expected)
+	require.NoError(t, err)
+	require.NoFileExists(t, filepath.Join(dst, "SETUP"))
+	data, err := os.ReadFile(filepath.Join(dst, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "saved\n", string(data))
+}
+
+func TestCheckpointForkCLIRejectsEmptyID(t *testing.T) {
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, _ := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	dst := filepath.Join(t.TempDir(), "fork")
+	_, _, err := runInventoryCommand(t, binary, home, root, "add", "-b", "--checkpoint=", "--no-launch", "empty", dst)
+	require.Error(t, err)
+	require.NoDirExists(t, dst)
+}
+
+func TestCheckpointForkConcurrentBranches(t *testing.T) {
+	source, _ := handoffFixture(t)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
+	item, err := worktree.SaveCheckpoint(t.Context(), source, dir, "snapshot", nil)
+	require.NoError(t, err)
+	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	require.NoError(t, err)
+	cfg := &models.Config{}
+	root := t.TempDir()
+	type outcome struct {
+		result shared.CreateResult
+		err    error
+	}
+	runPair := func(branches [2]string) [2]outcome {
+		var out [2]outcome
+		var wg sync.WaitGroup
+		wg.Add(2)
+		for i := range 2 {
+			go func() {
+				defer wg.Done()
+				out[i].err = runGuardedWorktreeOperation(t.Context(), source, func(main string, _ []models.Project) error {
+					manager := worktree.New(git.NewWithContext(t.Context(), main), cfg)
+					var e error
+					out[i].result, e = forkCheckpoint(t.Context(), manager, main, branches[i], filepath.Join(root, fmt.Sprintf("%s-%d", branches[i], i)), item.Handoff, false, expected)
+					return e
+				})
+			}()
+		}
+		wg.Wait()
+		return out
+	}
+	pair := runPair([2]string{"parallel-one", "parallel-two"})
+	for _, result := range pair {
+		require.NoError(t, result.err)
+		b, e := os.ReadFile(filepath.Join(result.result.Path, "README.md"))
+		require.NoError(t, e)
+		require.Equal(t, "saved\n", string(b))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(pair[0].result.Path, "README.md"), []byte("changed"), 0644))
+	data, err := os.ReadFile(filepath.Join(pair[1].result.Path, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "saved\n", string(data))
+	pair = runPair([2]string{"same", "same"})
+	require.NotEqual(t, pair[0].err == nil, pair[1].err == nil)
+	loser, winner := pair[0], pair[1]
+	if loser.err == nil {
+		loser, winner = winner, loser
+	}
+	require.NotContains(t, loser.err.Error(), winner.result.Path)
+	require.NotContains(t, loser.err.Error(), "kwt remove")
+	require.Empty(t, loser.result.Path)
+}
+
+func TestCheckpointRollbackRemovesOnlyUnchangedFork(t *testing.T) {
+	source, _ := handoffFixture(t)
+	manager := worktree.New(git.NewWithContext(t.Context(), source), &models.Config{})
+	base := strings.TrimSpace(runTUITestGitOutput(t, source, "rev-parse", "HEAD"))
+	dst := filepath.Join(t.TempDir(), "fork")
+	created, err := manager.Create(t.Context(), worktree.CreateOptions{Branch: "cleanup-fork", Path: dst, Base: base, NewBranch: true, RequireGeneration: true, SkipSetup: true, RetainFailed: true})
+	require.NoError(t, err)
+	failure := errors.New("fixture failure")
+	err = rollbackFork(t.Context(), created, base, failure)
+	require.ErrorIs(t, err, failure)
+	require.NotContains(t, err.Error(), "retained")
+	require.NoDirExists(t, dst)
+	require.False(t, tuiTestBranchExists(t, source, "cleanup-fork"))
+}
+
+func TestCheckpointRollbackReportsUnreviewedRegistry(t *testing.T) {
+	source, _ := handoffFixture(t)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
+	item, err := worktree.SaveCheckpoint(t.Context(), source, dir, "snapshot", nil)
+	require.NoError(t, err)
+	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	require.NoError(t, err)
+	manager := worktree.New(git.NewWithContext(t.Context(), source), &models.Config{})
+	result, err := forkCheckpoint(t.Context(), manager, source, "registry-fork", filepath.Join(t.TempDir(), "fork"), item.Handoff, false, expected)
+	require.NoError(t, err)
+	err = rollbackFork(t.Context(), result, item.Base, errors.New("fixture"))
+	require.ErrorContains(t, err, "registry still lists")
+	require.DirExists(t, result.Path)
+}
+
+func TestCheckpointUnreviewedCannotRequestLayout(t *testing.T) {
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, _ := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "README.md"), []byte("saved\n"), 0644))
+	out, diag, err := runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "save", "--label", "repro")
+	require.NoError(t, err, "%s %s", out, diag)
+	var saved struct{ ID string }
+	require.NoError(t, json.Unmarshal(out, &saved))
+	require.NoError(t, os.Remove(filepath.Join(home, "checkpoints", saved.ID+".origin")))
+	dst := filepath.Join(t.TempDir(), "fork")
+	_, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "--checkpoint", saved.ID, "--layout", "none", "unreviewed", dst)
+	require.Error(t, err)
+	require.Contains(t, string(diag), "unreviewed")
+	require.Contains(t, string(diag), "cannot be launched")
+	require.NoDirExists(t, dst)
+}
+
+func TestCheckpointTrustRequiresObservedLinkedGeneration(t *testing.T) {
+	source, _ := handoffFixture(t)
+	manager := worktree.New(git.NewWithContext(t.Context(), source), &models.Config{})
+	base := strings.TrimSpace(runTUITestGitOutput(t, source, "rev-parse", "HEAD"))
+	dst := filepath.Join(t.TempDir(), "linked")
+	created, err := manager.Create(t.Context(), worktree.CreateOptions{Branch: "linked-local", Path: dst, NewBranch: true, Base: base, RequireGeneration: true, SkipSetup: true})
+	require.NoError(t, err)
+	trusted, reason := checkpointTrust(t.Context(), dst, "", base)
+	require.False(t, trusted, reason)
+	trusted, reason = checkpointTrust(t.Context(), dst, created.IdentityValue, base)
+	require.True(t, trusted, reason)
+}
+
+func TestCheckpointRollbackWithoutIdentityKeepsFiles(t *testing.T) {
+	_, _ = handoffFixture(t)
+	dst := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dst, "file"), []byte("keep"), 0600))
+	created := shared.CreateResult{Path: dst, OwnedBranch: "keep-branch"}
+	err := rollbackFork(t.Context(), created, "base", errors.New("fixture"))
+	require.ErrorContains(t, err, "generation could not be established")
+	require.Contains(t, err.Error(), "kwt remove '")
+	require.NotContains(t, err.Error(), "--if-generation")
+	data, readErr := os.ReadFile(filepath.Join(dst, "file"))
+	require.NoError(t, readErr)
+	require.Equal(t, "keep", string(data))
+}
+func TestCheckpointRollbackBranchOnlyDoesNotSuggestRemove(t *testing.T) {
+	_, _ = handoffFixture(t)
+	dst := filepath.Join(t.TempDir(), "absent")
+	created := shared.CreateResult{Path: dst, OwnedBranch: "keep-branch"}
+	err := rollbackFork(t.Context(), created, "base", errors.New("fixture"))
+	require.ErrorContains(t, err, "git branch -d")
+	require.NotContains(t, err.Error(), "kwt remove")
+}
+
+func TestCheckpointRollbackPreservesOnRegistryOwnershipChange(t *testing.T) {
+	source, _ := handoffFixture(t)
+	manager := worktree.New(git.NewWithContext(t.Context(), source), &models.Config{})
+	base := strings.TrimSpace(runTUITestGitOutput(t, source, "rev-parse", "HEAD"))
+	dst := filepath.Join(t.TempDir(), "fork")
+	created, err := manager.Create(t.Context(), worktree.CreateOptions{Branch: "preserve-fork", Path: dst, Base: base, NewBranch: true, RequireGeneration: true, SkipSetup: true, RetainFailed: true})
+	require.NoError(t, err)
+	err = rollbackFork(t.Context(), created, base, worktree.ErrRegistryOwnershipChanged)
+	require.ErrorIs(t, err, worktree.ErrRegistryOwnershipChanged)
+	require.DirExists(t, dst)
+	require.True(t, tuiTestBranchExists(t, source, "preserve-fork"))
 }
