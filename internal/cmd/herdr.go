@@ -63,7 +63,7 @@ func newHerdrSendCommand(client herdrClient) *cobra.Command {
 	var expected string
 	var asJSON bool
 	command := &cobra.Command{
-		Use: "send <address> --if <idle|done> -- <message>", Short: "Send a follow-up when an agent has the expected status",
+		Use: "send <address> --if idle -- <message>", Short: "Send a follow-up when an agent is idle",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 2 || cmd.ArgsLenAtDash() != 1 {
 				return fmt.Errorf("provide one address and one message after --")
@@ -82,7 +82,7 @@ func newHerdrSendCommand(client herdrClient) *cobra.Command {
 			return err
 		}),
 	}
-	command.Flags().StringVar(&expected, "if", "", "Required expected agent status: idle or done")
+	command.Flags().StringVar(&expected, "if", "", "Required expected agent status: idle")
 	command.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
 	return command
 }

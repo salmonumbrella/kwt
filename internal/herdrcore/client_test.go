@@ -924,7 +924,9 @@ func TestSendGuardedRPC(t *testing.T) {
 		{"success", `{"result":{"turn":4,"status":"idle","started":null}}`, ""},
 		{"changed", `{"error":{"code":-32000,"message":"status changed","data":{"kind":"status_mismatch"}}}`, "status_mismatch"},
 		{"missing status", `{"error":{"code":-32000,"message":"no status","data":{"kind":"status_mismatch"}}}`, "status_mismatch"},
-		{"unsupported guard", `{"error":{"code":-32602,"message":"invalid guard","data":{"kind":"invalid_params"}}}`, "invalid_params"},
+		{"unsupported guard", `{"error":{"code":-32602,"message":"invalid guard","data":{"kind":"invalid_params"}}}`, "Core rejected the idle guard; check your Core version"},
+		{"not found", `{"error":{"code":-32000,"message":"-secret","data":{"kind":"not_found"}}}`, "not_found"},
+		{"other rejection", `{"error":{"code":-32000,"message":"-secret"}}`, "Core rejected delivery"},
 		{"blocked", `{"error":{"code":-32000,"message":"blocked","data":{"kind":"blocked"}}}`, "blocked"},
 		{"lost", "", "inspect the terminal before retrying"},
 	} {
@@ -991,6 +993,9 @@ func TestSendRejectsUnsafeTargets(t *testing.T) {
 		{"finished", Terminal{State: "finished", Labels: map[string]string{labelManaged: "true"}}, "t7", "idle", "hello"},
 		{"remote", Terminal{}, "host/t7", "idle", "hello"},
 		{"guard", Terminal{}, "t7", "", "hello"},
+		{"done", Terminal{}, "t7", "done", "hello"},
+		{"working", Terminal{}, "t7", "working", "hello"},
+		{"empty message", Terminal{}, "t7", "idle", ""},
 		{"control", Terminal{}, "t7", "idle", "hi\x1b[1m"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1003,6 +1008,21 @@ func TestSendRejectsUnsafeTargets(t *testing.T) {
 			}
 			if fake.Calls("terminal.send") != 0 {
 				t.Fatal("sent to unsafe target")
+			}
+		})
+	}
+}
+
+func TestSendRejectsGuardBeforeConnecting(t *testing.T) {
+	for _, guard := range []string{"", "done", "working"} {
+		t.Run(guard, func(t *testing.T) {
+			client := &Client{connect: func(context.Context, []string) (*session, error) { t.Fatal("connected to Core"); return nil, nil }}
+			_, err := client.Send(t.Context(), "t7", guard, "secret")
+			if err == nil || strings.Contains(err.Error(), "secret") {
+				t.Fatalf("error: %v", err)
+			}
+			if guard == "done" && !strings.Contains(err.Error(), "--if done is not supported") {
+				t.Fatalf("error: %v", err)
 			}
 		})
 	}

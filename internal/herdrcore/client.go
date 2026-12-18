@@ -6,6 +6,7 @@ package herdrcore
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -447,8 +448,11 @@ func (c *Client) Send(ctx context.Context, address, expected, message string) (*
 	if !IsAddress(address) {
 		return nil, fmt.Errorf("a local Core terminal address is required")
 	}
-	if expected != "idle" && expected != "done" {
-		return nil, fmt.Errorf("--if must be idle or done")
+	if expected == "done" {
+		return nil, fmt.Errorf("--if done is not supported: Core's terminal.send guard accepts only idle (and working); kwt never sends unguarded")
+	}
+	if expected != "idle" {
+		return nil, fmt.Errorf("--if must be idle")
 	}
 	if message == "" || strings.ContainsFunc(message, unicode.IsControl) {
 		return nil, fmt.Errorf("message must be non-empty and contain no control characters")
@@ -470,8 +474,15 @@ func (c *Client) Send(ctx context.Context, address, expected, message string) (*
 		}
 		err = s.call(ctx, "terminal.send", map[string]string{"terminal": address, "text": message, "if": expected}, &result)
 		if err != nil {
-			if IsKind(err, "blocked") || IsKind(err, "status_mismatch") || IsKind(err, "invalid_params") {
-				return fmt.Errorf("Core rejected delivery (%s)", err.(*RPCError).Kind)
+			if failure, ok := errors.AsType[*RPCError](err); ok {
+				switch failure.Kind {
+				case "invalid_params":
+					return fmt.Errorf("Core rejected the idle guard; check your Core version")
+				case "blocked", "status_mismatch", "not_found", "finished", "cancelled":
+					return fmt.Errorf("Core rejected delivery (%s)", failure.Kind)
+				default:
+					return fmt.Errorf("Core rejected delivery (code %d)", failure.Code)
+				}
 			}
 			return fmt.Errorf("delivery may have occurred; inspect the terminal before retrying")
 		}

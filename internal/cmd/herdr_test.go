@@ -38,10 +38,7 @@ type fakeHerdrClient struct {
 	readLines     int
 }
 
-func (f *fakeHerdrClient) Send(_ context.Context, address, expected, message string) (*herdrcore.SendResult, error) {
-	if expected != "idle" && expected != "done" || message == "" || strings.ContainsAny(message, "\n\r\x1b") {
-		return nil, errors.New("invalid send")
-	}
+func (f *fakeHerdrClient) Send(_ context.Context, address, _, _ string) (*herdrcore.SendResult, error) {
 	return &herdrcore.SendResult{Address: address}, f.err
 }
 
@@ -599,12 +596,13 @@ func TestHerdrSendArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{"send", "t7", "--", "hello"},
 		{"send", "t7", "--if", "working", "--", "hello"},
+		{"send", "t7", "--if", "done", "--", "hello"},
 		{"send", "t7", "--if", "idle", "hello"},
 		{"send", "t7", "t8", "--if", "idle", "--", "hello"},
 		{"send", "t7", "--if", "idle", "--", "hello", "extra"},
 		{"send", "t7", "--if", "idle", "--", "hello\nworld"},
 	} {
-		cmd := newHerdrCommand(&fakeHerdrClient{})
+		cmd := newHerdrCommand(herdrcore.NewClient())
 		cmd.SetContext(t.Context())
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
 		cmd.SetArgs(args)
@@ -623,7 +621,7 @@ func TestHerdrSendJSON(t *testing.T) {
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetContext(t.Context())
-	cmd.SetArgs([]string{"send", "t7", "--if", "done", "--json", "--", "hello"})
+	cmd.SetArgs([]string{"send", "t7", "--if", "idle", "--json", "--", "hello"})
 	require.NoError(t, cmd.Execute())
 	assert.JSONEq(t, `{"address":"t7","turn":0,"status":null,"started":null}`, out.String())
 }

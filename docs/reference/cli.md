@@ -1787,7 +1787,7 @@ and `rename` act only on kwt-managed terminals. kwt does not install Core or cha
 kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach] [--auto-cleanup] "command"
 kwt herdr list [--all] [--include-unmanaged] [--json | --csv] [--watch]
 kwt herdr read <address> [--lines N] [--json]
-kwt herdr send <address> --if <idle|done> [--json] -- <message>
+kwt herdr send <address> --if idle [--json] -- <message>
 kwt herdr attach [--pattern] <address-or-pattern>
 kwt herdr stop <address> [--force]
 kwt herdr rm <address> [--force]
@@ -1841,8 +1841,12 @@ metadata that can overlap it.
 
 `send` submits one literal message and Enter to a live, kwt-managed standalone
 terminal at an exact local address, only if Core still observes the requested
-agent status. `--if idle` or `--if done` is required; Core must support the
-requested guard. Control characters in messages are refused. Core can reject a
+agent status. `--if idle` is required. Only `idle` is accepted today: Core's
+`terminal.send` status guard supports `idle` and `working`, and has no `done`.
+A program that reports `done` after a turn can't be sent to with `send`;
+`--if done` is refused locally and nothing is sent. kwt doesn't check the status
+itself and then send, because the status can change between the check and
+delivery. Control characters in messages are refused. Core can reject a
 blocked or changed status; missing status also cannot satisfy the guard. JSON
 returns `address`, `turn`, the observed `status`, and nullable `started`.
 Delivery alone does not confirm the program started work. If the reply is lost,
