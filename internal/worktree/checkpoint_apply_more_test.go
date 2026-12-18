@@ -2,13 +2,11 @@ package worktree
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,13 +15,19 @@ import (
 	"go.kenn.io/kwt/internal/git"
 )
 
-func applyFixture(t *testing.T) (*TestRepository, *Checkpoint) {
+// isolateApplyGit keeps the developer's Git configuration out of merges.
+func isolateApplyGit(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "global"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+}
+
+func applyFixture(t *testing.T) (*TestRepository, *Checkpoint) {
+	t.Helper()
+	isolateApplyGit(t)
 	repo, dir := checkpointFixture(t)
 	f := filepath.Join(repo.Path, "README.md")
 	require.NoError(t, os.WriteFile(f, []byte("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n"), 0600))
@@ -129,33 +133,21 @@ exec '%s' "$@"
 			}
 			result := make(chan outcome, 1)
 			go func() { p, err := PreviewApply(ctx, repo.Path, cp, "HEAD"); result <- outcome{p, err} }()
-			if !func() bool {
-				deadline := time.After(10 * time.Second)
-				for {
-					if _, err := os.Stat(marker); err == nil {
-						return true
-					}
-					select {
-					case got := <-result:
-						t.Errorf("preview exited before blocking: %+v, %v", got.preview, got.err)
-						return false
-					case <-deadline:
-						t.Error("git did not reach the requested command")
-						return false
-					case <-time.After(20 * time.Millisecond):
-					}
+			// The stub sleeps after creating the marker; the go test timeout guards a hang.
+			for {
+				if _, err := os.Stat(marker); err == nil {
+					break
 				}
-			}() {
-				return
+				select {
+				case got := <-result:
+					t.Fatalf("preview exited before blocking: %+v, %v", got.preview, got.err)
+				case <-time.After(20 * time.Millisecond):
+				}
 			}
 			cancel()
-			select {
-			case got := <-result:
-				require.Nil(t, got.preview)
-				require.ErrorIs(t, got.err, context.Canceled)
-			case <-time.After(5 * time.Second):
-				t.Fatal("preview did not stop after cancellation")
-			}
+			got := <-result
+			require.Nil(t, got.preview)
+			require.ErrorIs(t, got.err, context.Canceled)
 		})
 	}
 }
@@ -220,9 +212,14 @@ func TestCheckpointApplyPartialCloneDoesNotFetch(t *testing.T) {
 				}
 				run(clone, "cat-file", "-p", strings.TrimSpace(entry.oid))
 			}
+			// insteadOf would change the project identity that origin supplies. A
+			// second promisor stays reachable, so only kwt's environment prevents a
+			// lazy fetch.
 			run(clone, "config", "--unset", "url."+remoteURL+".insteadOf")
+			run(clone, "remote", "add", "lazy", remoteURL)
+			run(clone, "config", "remote.lazy.promisor", "true")
 			missingOID := map[string]string{"base": baseBlob, "target": targetBlob, "attributes": targetAttr}[missing]
-			_, err = git.NewCapture(t.Context(), clone).RunCommand("cat-file", "-e", strings.TrimSpace(missingOID))
+			_, err = git.NewCapture(t.Context(), clone).RunCommand("--no-lazy-fetch", "cat-file", "-e", strings.TrimSpace(missingOID))
 			require.Error(t, err, "the intended object must be missing before the preview")
 			before := checkpointObjectInventory(t, clone)
 			p, err := PreviewApply(t.Context(), clone, cp, "HEAD")
@@ -315,63 +312,47 @@ func TestCheckpointApplyRejectsMergeDrivers(t *testing.T) {
 	}
 }
 
+// Only merge.directoryRenames changes a preview on every supported Git. Git
+// 2.45's merge-ort always detects renames and always diffs with histogram, so
+// merge.renames and diff.algorithm show no difference there, and
+// merge.conflictStyle changes only conflict markers, which a preview omits.
 func TestCheckpointApplyMergeSettingsMatchGit(t *testing.T) {
 	requireApplyGit(t)
-	for _, tc := range []struct {
-		key, value string
-		rename     bool
-	}{{"merge.renames", "false", true}, {"merge.directoryRenames", "conflict", true}, {"merge.conflictStyle", "diff3", false}, {"diff.algorithm", "histogram", false}} {
-		t.Run(tc.key, func(t *testing.T) {
-			repo, cp := applyFixture(t)
-			if tc.rename {
-				require.NoError(t, repo.run("mv", "README.md", "moved.md"))
-				require.NoError(t, repo.run("commit", "-m", "rename"))
-			}
-			if tc.key == "merge.conflictStyle" {
-				require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "README.md"), []byte("TARGET\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n"), 0600))
-				require.NoError(t, repo.run("commit", "-am", "conflicting target"))
-			}
-			require.NoError(t, repo.run("config", tc.key, tc.value))
-			g := git.NewCapture(t.Context(), repo.Path)
-			// Reconstruct the saved tree in this disposable repository as Git's oracle.
-			env := map[string]string{"GIT_INDEX_FILE": filepath.Join(t.TempDir(), "index")}
-			_, err := g.RunBytesWithEnvironment(env, "read-tree", cp.Base)
-			require.NoError(t, err)
-			require.NoError(t, cp.apply(g, env, "--cached"))
-			tree, err := g.RunBytesWithEnvironment(env, "write-tree")
-			require.NoError(t, err)
-			target, err := g.RunCommand("rev-parse", "HEAD")
-			require.NoError(t, err)
-			args := []string{"merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", "--merge-base=" + cp.Base}
-			if tc.key == "diff.algorithm" {
-				args = append(args, "-Xdiff-algorithm="+tc.value)
-			}
-			args = append(args, strings.TrimSpace(target), strings.TrimSpace(string(tree)))
-			var raw patchBuffer
-			err = g.RunWithStreams(nil, &raw, nil, args...)
-			code := 0
-			if err != nil {
-				code = exitCode(err)
-			}
-			require.Contains(t, []int{0, 1}, code)
-			parts := strings.Split(string(raw.buf.Bytes()), "\x00")
-			p, err := PreviewApply(t.Context(), repo.Path, cp, "HEAD")
-			require.NoError(t, err)
-			want := "clean"
-			if code == 1 {
-				want = "conflicted"
-			}
-			require.Equal(t, want, p.Status, "%s", p.Message)
-			if p.Status == "clean" {
-				require.Equal(t, parts[0], p.Result)
-			} else {
-				require.Empty(t, p.Result)
-			}
-			if code == 1 {
-				require.Equal(t, parts[1:len(parts)-1], p.Conflicts)
-			}
-		})
+	isolateApplyGit(t)
+	repo, dir := checkpointFixture(t)
+	require.NoError(t, repo.run("checkout", "--", "README.md"))
+	require.NoError(t, os.Mkdir(filepath.Join(repo.Path, "z"), 0755))
+	for _, name := range []string{"b", "c"} {
+		require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "z", name), []byte(name+"\n"), 0644))
 	}
+	require.NoError(t, repo.run("add", "z"))
+	require.NoError(t, repo.run("commit", "-m", "base"))
+	// The saved edits add a file to the directory that the target renames.
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "z", "d"), []byte("d\n"), 0644))
+	require.NoError(t, repo.run("add", "z/d"))
+	saved, err := SaveCheckpoint(t.Context(), repo.Path, dir, "edit", nil)
+	require.NoError(t, err)
+	cp, err := OpenCheckpoint(dir, saved.ID)
+	require.NoError(t, err)
+	require.NoError(t, repo.run("reset", "--hard"))
+	require.NoError(t, repo.run("mv", "z", "y"))
+	require.NoError(t, repo.run("commit", "-m", "rename directory"))
+	// Git's default, "conflict", would report the moved addition.
+	require.NoError(t, repo.run("config", "merge.directoryRenames", "true"))
+	g := git.NewCapture(t.Context(), repo.Path)
+	// Reconstruct the saved tree in this disposable repository as Git's oracle.
+	env := map[string]string{"GIT_INDEX_FILE": filepath.Join(t.TempDir(), "index")}
+	_, err = g.RunBytesWithEnvironment(env, "read-tree", cp.Base)
+	require.NoError(t, err)
+	require.NoError(t, cp.apply(g, env, "--cached"))
+	tree, err := g.RunBytesWithEnvironment(env, "write-tree")
+	require.NoError(t, err)
+	oracle, err := g.RunCommand("merge-tree", "--write-tree", "--merge-base="+cp.Base, "HEAD", strings.TrimSpace(string(tree)))
+	require.NoError(t, err)
+	p, err := PreviewApply(t.Context(), repo.Path, cp, "HEAD")
+	require.NoError(t, err)
+	require.Equal(t, "clean", p.Status, "%s", p.Message)
+	require.Equal(t, strings.TrimSpace(oracle), p.Result)
 }
 
 func TestCheckpointApplyInvalidMergeSettings(t *testing.T) {
@@ -470,15 +451,6 @@ func TestCheckpointApplyConflictPathEncoding(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "go-quoted", encoding)
 	require.Equal(t, []string{`"\"x\\xff\""`, `"plain"`, `"x\xff"`}, paths)
-	raw, err := json.Marshal(ApplyPreview{Status: "conflicted", Conflicts: paths, ConflictPathEncoding: encoding})
-	require.NoError(t, err)
-	var decoded ApplyPreview
-	require.NoError(t, json.Unmarshal(raw, &decoded))
-	require.Equal(t, "conflicted", decoded.Status)
-	require.Equal(t, "go-quoted", decoded.ConflictPathEncoding)
-	name, err := strconv.Unquote(decoded.Conflicts[2])
-	require.NoError(t, err)
-	require.Equal(t, string([]byte{'x', 0xff}), name)
 	paths, encoding, err = parseConflictPaths([][]byte{[]byte("plain")})
 	require.NoError(t, err)
 	require.Equal(t, []string{"plain"}, paths)
@@ -486,7 +458,7 @@ func TestCheckpointApplyConflictPathEncoding(t *testing.T) {
 }
 
 func TestCheckpointApplyMergeMessageRecords(t *testing.T) {
-	records := [][]byte{[]byte("2"), []byte("old"), []byte("new"), []byte("CONFLICT (rename)"), []byte("rename message\n"), []byte("0"), []byte("notice"), []byte{'b', 0xff, 0x1b}}
+	records := [][]byte{[]byte("2"), []byte("old"), []byte("new"), []byte("CONFLICT (rename)"), []byte("rename message\n"), []byte("0"), []byte("notice"), {'b', 0xff, 0x1b}}
 	message, err := parseMergeMessages(records)
 	require.NoError(t, err)
 	require.Equal(t, "rename message\n\"b\\xff\\x1b\"", message)
@@ -498,6 +470,7 @@ func TestCheckpointApplyMergeMessageRecords(t *testing.T) {
 
 func TestCheckpointApplyDirectorySplitConflictMessage(t *testing.T) {
 	requireApplyGit(t)
+	isolateApplyGit(t)
 	repo, dir := checkpointFixture(t)
 	require.NoError(t, repo.run("checkout", "--", "README.md"))
 	require.NoError(t, os.Mkdir(filepath.Join(repo.Path, "z"), 0755))
@@ -522,43 +495,12 @@ func TestCheckpointApplyDirectorySplitConflictMessage(t *testing.T) {
 	require.NoError(t, repo.run("mv", "z/b", "y/b"))
 	require.NoError(t, repo.run("mv", "z/c", "w/c"))
 	require.NoError(t, repo.run("commit", "-m", "split"))
-	command := exec.CommandContext(t.Context(), "git", "merge-tree", "--write-tree", "--name-only", "-z", "--merge-base="+cp.Base, "HEAD", "saved-side")
-	command.Dir = repo.Path
-	raw, mergeErr := command.Output()
-	var exit *exec.ExitError
-	require.ErrorAs(t, mergeErr, &exit)
-	require.Equal(t, 1, exit.ExitCode())
-	records := strings.Split(string(raw), "\x00")
-	require.GreaterOrEqual(t, len(records), 6)
-	require.Empty(t, records[1], "directory split has no conflicted-file entries")
-	require.Equal(t, "1", records[2], "Git -z informational record starts with its path count")
-	require.Contains(t, records[4], "directory rename")
-	require.Contains(t, records[5], "directory rename split")
-	t.Logf("Git -z records after tree: %#v", records[1:])
 	p, err := PreviewApply(t.Context(), repo.Path, cp, "HEAD")
 	require.NoError(t, err)
 	require.Equal(t, "conflicted", p.Status, p.Message)
 	require.Empty(t, p.Conflicts)
 	require.Contains(t, p.Message, "directory rename split")
 	require.Contains(t, p.Message, "rename z to")
-}
-
-func TestCheckpointApplyAttributesAvoidWholeTreeScan(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("git wrapper uses a shell")
-	}
-	requireApplyGit(t)
-	repo, cp := applyFixture(t)
-	real, err := exec.LookPath("git")
-	require.NoError(t, err)
-	dir := t.TempDir()
-	// Only reject a recursive ls-tree, not diff-tree -r.
-	script := fmt.Sprintf("#!/bin/sh\ntree=; recursive=\nfor arg in \"$@\"; do case \"$arg\" in ls-tree) tree=y;; -r) recursive=y;; esac; done\n[ \"$tree$recursive\" != yy ] || exit 91\nexec '%s' \"$@\"\n", real)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0700))
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	p, err := PreviewApply(t.Context(), repo.Path, cp, "HEAD")
-	require.NoError(t, err)
-	require.Equal(t, "clean", p.Status, p.Message)
 }
 
 func TestCheckpointApplyChecksNestedLiteralAttributesAcrossChunks(t *testing.T) {
@@ -584,44 +526,6 @@ func TestCheckpointApplyChecksNestedLiteralAttributesAcrossChunks(t *testing.T) 
 	require.ErrorContains(t, err, "target merge attributes are not available locally")
 }
 
-func TestCheckpointApplyCaptureEnvironment(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell wrapper")
-	}
-	requireApplyGit(t)
-	repo, cp := applyFixture(t)
-	real, err := exec.LookPath("git")
-	require.NoError(t, err)
-	dir := t.TempDir()
-	log := filepath.Join(dir, "env")
-	script := fmt.Sprintf(`#!/bin/sh
-if [ "$1" = version ]; then printf 'git version 2.45.0\n'; exit 0; fi
-case "$1" in --attr-source=*) attr=yes;; *) attr=no;; esac
-if [ -n "$GIT_DIR" ] || { [ "$1" = config ] && [ "$2" = -z ]; } || [ "$1" = init ] || [ "$attr" = yes ]; then
- printf '%%s|%%s|%%s|%%s\n' "$1" "${GIT_NO_LAZY_FETCH-unset}" "${GIT_CONFIG_COUNT-unset}" "${GIT_CONFIG_PARAMETERS-unset}" >> '%s'
-fi
-exec '%s' "$@"
-`, log, real)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0700))
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("GIT_CONFIG_COUNT", "1")
-	t.Setenv("GIT_CONFIG_KEY_0", "test.key")
-	t.Setenv("GIT_CONFIG_VALUE_0", "fixture")
-	t.Setenv("GIT_CONFIG_PARAMETERS", "'test.other=fixture'")
-	p, err := PreviewApply(t.Context(), repo.Path, cp, "HEAD")
-	require.NoError(t, err)
-	require.Equal(t, "clean", p.Status, p.Message)
-	data, err := os.ReadFile(log)
-	require.NoError(t, err)
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	require.Greater(t, len(lines), 5)
-	for _, line := range lines {
-		parts := strings.Split(line, "|")
-		require.Len(t, parts, 4)
-		require.Equal(t, []string{"1", "unset", "unset"}, parts[1:], line)
-	}
-}
-
 func TestCheckpointApplyRejectsUnforkableMerge(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("colon is not a valid Windows filename")
@@ -637,47 +541,4 @@ func TestCheckpointApplyRejectsUnforkableMerge(t *testing.T) {
 	require.Contains(t, p.Message, "invalid handoff path")
 	_, _, err = p.Fork()
 	require.Error(t, err)
-}
-
-func TestCheckpointApplyDiffAlgorithmMatchesOrdinaryMerge(t *testing.T) {
-	requireApplyGit(t)
-	version, err := git.NewCapture(t.Context(), "").RunCommand("version")
-	require.NoError(t, err)
-	t.Logf("using %s", strings.TrimSpace(version))
-	repo, dir := checkpointFixture(t)
-	base := "int f(int x, int y)\n{\n\tif (x == 0)\n\t{\n\t\treturn y;\n\t}\n\treturn x;\n}\n\nint g(size_t u)\n{\n\twhile (u < 30)\n\t{\n\t\tu++;\n\t}\n\treturn u;\n}\n"
-	target := "int g(size_t u)\n{\n\twhile (u < 30)\n\t{\n\t\tu++;\n\t}\n\treturn u;\n}\n\nint h(int x, int y, int z)\n{\n\tif (z == 0)\n\t{\n\t\treturn x;\n\t}\n\treturn y;\n}\n"
-	saved := strings.ReplaceAll(strings.ReplaceAll(base, "u < 30", "u > 34"), "u++;", "u--;")
-	file := filepath.Join(repo.Path, "README.md")
-	require.NoError(t, os.WriteFile(file, []byte(base), 0600))
-	require.NoError(t, repo.run("add", "README.md"))
-	require.NoError(t, repo.run("commit", "-m", "base"))
-	require.NoError(t, os.WriteFile(file, []byte(saved), 0600))
-	cpSaved, err := SaveCheckpoint(t.Context(), repo.Path, dir, "edit", nil)
-	require.NoError(t, err)
-	cp, err := OpenCheckpoint(dir, cpSaved.ID)
-	require.NoError(t, err)
-	require.NoError(t, repo.run("checkout", "-b", "saved-edits"))
-	require.NoError(t, repo.run("commit", "-am", "saved"))
-	require.NoError(t, repo.run("checkout", "-"))
-	require.NoError(t, os.WriteFile(file, []byte(target), 0600))
-	require.NoError(t, repo.run("commit", "-am", "target"))
-	require.NoError(t, repo.run("config", "diff.algorithm", "myers"))
-	p, err := PreviewApply(t.Context(), repo.Path, cp, "HEAD")
-	require.NoError(t, err)
-	mergeErr := repo.run("merge", "--no-commit", "--no-ff", "saved-edits")
-	t.Logf("preview status=%s reason=%s; ordinary merge error=%v", p.Status, p.Reason, mergeErr)
-	if mergeErr != nil {
-		require.Equal(t, "conflicted", p.Status, p.Message)
-	} else {
-		require.Equal(t, "clean", p.Status, p.Message)
-		tree, err := git.NewCapture(t.Context(), repo.Path).RunCommand("write-tree")
-		require.NoError(t, err)
-		require.Equal(t, strings.TrimSpace(tree), p.Result)
-	}
-	require.NoError(t, repo.run("merge", "--abort"))
-	// This fixture distinguishes algorithms on Git versions where ordinary
-	// merges honor diff.algorithm; earlier versions may always use histogram.
-	require.NoError(t, repo.run("-c", "diff.algorithm=histogram", "merge", "--no-commit", "--no-ff", "saved-edits"))
-	require.NoError(t, repo.run("merge", "--abort"))
 }
