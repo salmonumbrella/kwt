@@ -71,6 +71,8 @@ func TestTemporaryRecoveryMissingCheckoutLiveGroup(t *testing.T) {
 
 func TestTemporaryRecoveryRechecksProcessesUnderClaim(t *testing.T) {
 	file, lease, _ := temporaryRecoveryFixture(t)
+	// The harness points Linux at an empty process table, which would hide the child from the real scan.
+	useHostProcessTable(t)
 	// This advisory snapshot predates the process starting in the checkout.
 	reviewer := TemporaryReviewer{snapshot: &worktreeProcessSnapshot{}}
 	child := exec.CommandContext(t.Context(), "sleep", "60")
