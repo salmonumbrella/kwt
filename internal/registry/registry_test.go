@@ -1127,11 +1127,15 @@ func TestRemoteOriginSurvivesAcknowledgement(t *testing.T) {
 	require.NoError(t, r.Register(&WorktreeEntry{Path: path, UnreviewedRemoteSource: true, RemoteOrigin: true}))
 	require.NoError(t, r.AcknowledgeRemoteSource(path))
 	require.False(t, r.IsUnreviewedRemoteSource(path))
-	require.True(t, r.HasRemoteOrigin(path))
+	entry, ok := r.Get(path)
+	require.True(t, ok)
+	require.True(t, entry.RemoteOrigin)
 	legacy := "/worktrees/legacy-remote"
 	require.NoError(t, r.Register(&WorktreeEntry{Path: legacy, UnreviewedRemoteSource: true}))
 	require.NoError(t, r.AcknowledgeRemoteSource(legacy))
-	require.True(t, r.HasRemoteOrigin(legacy))
+	entry, ok = r.Get(legacy)
+	require.True(t, ok)
+	require.True(t, entry.RemoteOrigin)
 }
 
 // A reviewed entry written before origin tracking has unknown provenance.
@@ -1139,5 +1143,14 @@ func TestLegacyReviewedOriginIsUnknown(t *testing.T) {
 	r := &Registry{entries: make(map[string]*WorktreeEntry), path: filepath.Join(t.TempDir(), "registry.json")}
 	path := "/worktrees/legacy-reviewed"
 	require.NoError(t, r.Register(&WorktreeEntry{Path: path}))
-	require.True(t, r.CheckpointOriginUntrusted(path))
+	require.True(t, r.CheckpointOriginUntrusted(path, "live"))
+}
+
+func TestCheckpointOriginBoundToGeneration(t *testing.T) {
+	r := &Registry{entries: make(map[string]*WorktreeEntry), path: filepath.Join(t.TempDir(), "registry.json")}
+	require.NoError(t, r.Register(&WorktreeEntry{Path: "/old", Generation: "generation"}))
+	require.True(t, r.CheckpointOriginUntrusted("/old", "other"))
+	require.True(t, r.CheckpointOriginUntrusted("/moved", "generation"))
+	require.False(t, r.CheckpointOriginUntrusted("/local", "different"))
+	require.True(t, r.CheckpointOriginUntrusted("/local", ""))
 }

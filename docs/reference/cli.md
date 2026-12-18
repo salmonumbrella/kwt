@@ -707,13 +707,16 @@ starting a session; opening does not run setup. Store
 files whose privacy cannot be verified are also unreviewed. A private file
 placed in the store by hand can claim local provenance, so protect the store.
 
-Local means the primary checkout has no registry entry and no recorded PR protection; it does
-not vouch for the base commit's origin. Linked checkouts and registered primary
-checkouts have unknown or remote provenance and are treated as unreviewed. Older
-registry entries acknowledged before origin tracking cannot be distinguished from local checkouts. On a
-failure after acquisition, kwt removes an unchanged owned checkout and branch.
-If cleanup cannot prove they are safe to remove, kwt preserves them and prints
-a command to remove them after inspection. The tracked delta is verified before
+Local means there is no registry entry for the checkout's path or generation and
+no recorded PR protection; it does not vouch for the base commit's origin. Any
+registry entry is unreviewed, including older entries and local checkouts created
+with `--expires`. A remote-sourced checkout moved with Git is not detected if its
+stale registry entry is subsequently pruned.
+
+On failure, kwt removes an unchanged owned checkout and branch when it can prove
+they are safe to remove. Once edits are restored or other files may have appeared,
+the checkout is kept and kwt prints a removal command for use after inspection.
+The tracked delta is verified before
 setup; setup commands can subsequently change it. The project and base requirements under
 `kwt handoff` apply; local-identity checkpoints follow the rule below.
 

@@ -144,6 +144,9 @@ func createCheckpointFork(ctx context.Context, manager *worktree.Manager, root, 
 	if !b.Local {
 		return createHandoff(ctx, manager, root, branch, path, b)
 	}
+	if err := manager.CheckCheckpointCopyPaths(b.RestoredPaths()); err != nil {
+		return shared.CreateResult{}, err
+	}
 	opts := worktree.CreateOptions{Branch: branch, Path: path, NewBranch: true, LocalBase: b.Base, RequireGeneration: true, SkipSetup: true, PreserveOnError: true}
 	var created shared.CreateResult
 	err := retryCheckpointReservation(ctx, func() error {

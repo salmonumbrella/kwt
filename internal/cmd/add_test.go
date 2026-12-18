@@ -883,3 +883,33 @@ func TestAddTakeFlagRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestAddCheckpointConflictDoesNotCreateLaunchRunner(t *testing.T) {
+	resetFleetCommandDeps(t)
+	resetAddCommandFlags(t)
+	repo := newTUITestRepo(t)
+	initCommandTestConfig(t, t.TempDir())
+	t.Chdir(repo)
+	putFakeTmuxOnPath(t)
+	viper.Set("layouts.auto_launch_on_add", true)
+	viper.Set("repository_settings", []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"README.md"}}})
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "README.md"), []byte("saved\n"), 0600))
+	dir, err := checkpointDir()
+	require.NoError(t, err)
+	item, err := worktree.SaveCheckpoint(t.Context(), repo, dir, "conflict", nil, true)
+	require.NoError(t, err)
+	addBranch, addCheckpoint = true, item.ID
+	old := newAddWorkspaceRunner
+	t.Cleanup(func() { newAddWorkspaceRunner = old })
+	called := false
+	newAddWorkspaceRunner = func(*models.Config, []string) openWorkspaceRunner {
+		called = true
+		return &recordingOpenWorkspaceRunner{}
+	}
+	cmd, _, _ := fleetTestCommand()
+	dest := filepath.Join(t.TempDir(), "fork")
+	err = runAdd(cmd, []string{"conflict", dest})
+	require.ErrorContains(t, err, "conflicts with restored path")
+	require.False(t, called)
+	require.NoDirExists(t, dest)
+}

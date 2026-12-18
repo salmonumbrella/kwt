@@ -10,6 +10,7 @@ import (
 	"io"
 
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/pullrequest"
 	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
@@ -123,6 +125,18 @@ func TestCheckpointSubprocess(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(out, &remoteCheckpoint))
 	require.False(t, remoteCheckpoint.Local)
+	reg, err := registry.NewAt(home)
+	require.NoError(t, err)
+	require.NoError(t, reg.AcknowledgeRemoteSource(remoteSource))
+	out, diag, err = runInventoryCommand(t, binary, home, remoteSource, "checkpoint", "--json", "save", "--label", "acknowledged")
+	require.NoError(t, err, "%s %s", out, diag)
+	var acknowledged struct {
+		ID    string
+		Local bool
+	}
+	require.NoError(t, json.Unmarshal(out, &acknowledged))
+	require.False(t, acknowledged.Local)
+	run("drop", acknowledged.ID)
 	out, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "remote-fork", filepath.Join(destinations, "remote-fork"), "--checkpoint", remoteCheckpoint.ID, "--no-launch")
 	require.NoError(t, err, "%s %s", out, diag)
 	require.Contains(t, string(out), "Review")
@@ -362,7 +376,9 @@ func TestCheckpointForkSetupDependsOnOrigin(t *testing.T) {
 	reg, err := registry.New()
 	require.NoError(t, err)
 	require.True(t, reg.IsUnreviewedRemoteSource(remote.Path))
-	require.True(t, reg.HasRemoteOrigin(remote.Path))
+	entry, ok := reg.Get(remote.Path)
+	require.True(t, ok)
+	require.True(t, entry.RemoteOrigin)
 }
 
 func TestCheckpointForkAfterDropIsIndependent(t *testing.T) {
@@ -433,11 +449,12 @@ func TestCheckpointForkChecksRestoredPathsWithoutPriorCheck(t *testing.T) {
 	require.NoError(t, err)
 	cfg.RepositorySettings = []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"README.md"}}}
 	manager := worktree.New(git.NewWithContext(t.Context(), source), cfg)
-	created, err := createCheckpointFork(t.Context(), manager, source, "overlap", filepath.Join(t.TempDir(), "fork"), item.Handoff)
+	dest := filepath.Join(t.TempDir(), "fork")
+	created, err := createCheckpointFork(t.Context(), manager, source, "overlap", dest, item.Handoff)
 	require.ErrorContains(t, err, "conflicts with restored path")
-	data, readErr := os.ReadFile(filepath.Join(created.Path, "README.md"))
-	require.NoError(t, readErr)
-	require.Equal(t, "saved\n", string(data))
+	require.Empty(t, created.Path)
+	require.NoDirExists(t, dest)
+	require.False(t, tuiTestBranchExists(t, source, "overlap"))
 }
 
 func TestCheckpointReservationReentrantHookDoesNotWait(t *testing.T) {
@@ -525,4 +542,345 @@ func TestCheckpointForkConcurrentProcessesWithReentrantSlowHook(t *testing.T) {
 	}
 	a, b := <-results, <-results
 	require.NotEqual(t, a.err == nil, b.err == nil, "first: %s %s; second: %s %s", a.out, a.diag, b.out, b.diag)
+}
+
+func requireNoCheckpointRegistryEntry(t *testing.T, home, path string) {
+	t.Helper()
+	reg, err := registry.NewAt(home)
+	require.NoError(t, err)
+	_, ok := reg.Get(path)
+	require.False(t, ok)
+}
+
+func TestCheckpointForkSubprocessPreflightAndLinkedSource(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX setup command")
+	}
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, linked := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	f, err := os.OpenFile(filepath.Join(home, "config.toml"), os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString("\n[[repository_settings]]\nrepository = \"**\"\ncopy_files = [\"local-config\"]\nsetup_commands = [\"touch setup-ran\"]\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(root, "local-config"), []byte("config"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(linked, "README.md"), []byte("linked edit\n"), 0600))
+	out, diag, err := runInventoryCommand(t, binary, home, linked, "checkpoint", "--json", "save", "--label", "linked")
+	require.NoError(t, err, "%s %s", out, diag)
+	var saved struct {
+		ID, Base, Path string
+		Local          bool
+	}
+	require.NoError(t, json.Unmarshal(out, &saved))
+	require.True(t, saved.Local)
+	runTUITestGit(t, root, "worktree", "remove", "--force", linked)
+	parent := t.TempDir()
+	dest := filepath.Join(parent, "fork")
+	out, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "linked-fork", dest, "--checkpoint", saved.ID, "--no-launch")
+	require.NoError(t, err, "%s %s", out, diag)
+	data, err := os.ReadFile(filepath.Join(dest, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "linked edit\n", string(data))
+	require.Equal(t, saved.Base, strings.TrimSpace(runTUITestGitOutput(t, dest, "rev-parse", "HEAD")))
+	require.FileExists(t, filepath.Join(dest, "local-config"))
+	require.FileExists(t, filepath.Join(dest, "setup-ran"))
+	for _, kind := range []string{"empty", "nonempty", "symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			path := filepath.Join(parent, kind)
+			if kind == "symlink" {
+				require.NoError(t, os.Symlink(filepath.Join(parent, "missing"), path))
+			} else {
+				require.NoError(t, os.Mkdir(path, 0700))
+				if kind == "nonempty" {
+					require.NoError(t, os.WriteFile(filepath.Join(path, "keep"), []byte("keep"), 0600))
+				}
+			}
+			out, diag, err := runInventoryCommand(t, binary, home, root, "add", "-b", "existing-"+kind, path, "--checkpoint", saved.ID, "--no-launch")
+			require.Error(t, err, "%s %s", out, diag)
+			require.False(t, tuiTestBranchExists(t, root, "existing-"+kind))
+			requireNoCheckpointRegistryEntry(t, home, path)
+			if kind == "symlink" {
+				info, e := os.Lstat(path)
+				require.NoError(t, e)
+				require.NotZero(t, info.Mode()&os.ModeSymlink)
+			} else if kind == "nonempty" {
+				data, e := os.ReadFile(filepath.Join(path, "keep"))
+				require.NoError(t, e)
+				require.Equal(t, "keep", string(data))
+			}
+			require.NoFileExists(t, filepath.Join(path, "setup-ran"))
+		})
+	}
+	// A bad base must fail before a branch or destination is reserved.
+	payload, err := os.ReadFile(saved.Path)
+	require.NoError(t, err)
+	missing := strings.Repeat("a", len(saved.Base))
+	payload = bytes.Replace(payload, []byte(saved.Base), []byte(missing), 1)
+	sum := sha256.Sum256(payload[:len(payload)-sha256.Size])
+	copy(payload[len(payload)-sha256.Size:], sum[:])
+	require.NoError(t, os.WriteFile(saved.Path, payload, 0600))
+	path := filepath.Join(parent, "missing-base")
+	out, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "missing-base", path, "--checkpoint", saved.ID, "--no-launch")
+	require.Error(t, err)
+	require.Contains(t, string(out)+string(diag), missing)
+	require.NoDirExists(t, path)
+	require.False(t, tuiTestBranchExists(t, root, "missing-base"))
+	requireNoCheckpointRegistryEntry(t, home, path)
+	require.NoFileExists(t, filepath.Join(root, ".git", "kwt-worktree-create.path"))
+}
+
+func TestCheckpointSubprocessRegistryProvenance(t *testing.T) {
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, linked := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, "README.md"), []byte("edit\n"), 0600))
+	reg, err := registry.NewAt(home)
+	require.NoError(t, err)
+	trees, err := openSharedWorktrees(t, git.New(root)).List(t.Context(), shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+	var generation string
+	for _, tree := range trees {
+		if tree.Path == linked {
+			generation = tree.Generation
+		}
+	}
+	require.NotEmpty(t, generation)
+	for _, tc := range []struct{ name, path, generation string }{{"legacy", linked, ""}, {"moved", filepath.Join(t.TempDir(), "old"), generation}} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, reg.Register(&registry.WorktreeEntry{Path: tc.path, Generation: tc.generation}))
+			out, diag, err := runInventoryCommand(t, binary, home, linked, "checkpoint", "--json", "save", "--label", tc.name)
+			require.NoError(t, err, "%s %s", out, diag)
+			var item struct {
+				ID    string
+				Local bool
+			}
+			require.NoError(t, json.Unmarshal(out, &item))
+			require.False(t, item.Local)
+			dest := filepath.Join(t.TempDir(), "fork")
+			out, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "fork-"+tc.name, dest, "--checkpoint", item.ID, "--no-launch")
+			require.NoError(t, err, "%s %s", out, diag)
+			require.Contains(t, string(out), "Review")
+			require.NoError(t, reg.Unregister(tc.path))
+		})
+	}
+}
+
+func TestCheckpointSubprocessInvalidInputs(t *testing.T) {
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, _ := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "README.md"), []byte("edit\n"), 0600))
+	save := func() (string, string) {
+		t.Helper()
+		out, diag, err := runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "save", "--label", "invalid-test")
+		require.NoError(t, err, "%s %s", out, diag)
+		var item struct{ ID, Path string }
+		require.NoError(t, json.Unmarshal(out, &item))
+		return item.ID, item.Path
+	}
+	dropped, _ := save()
+	out, diag, err := runInventoryCommand(t, binary, home, root, "checkpoint", "drop", dropped)
+	require.NoError(t, err, "%s %s", out, diag)
+	corrupted, path := save()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	data[len(data)-1] ^= 1
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	foreign, _ := save()
+	other, _ := newChangesSubprocessWorktrees(t)
+	for _, tc := range []struct{ name, id, directory string }{{"unknown", "unknown", root}, {"dropped", dropped, root}, {"corrupt", corrupted, root}, {"foreign", foreign, other}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := filepath.Join(t.TempDir(), "fork")
+			out, diag, err := runInventoryCommand(t, binary, home, tc.directory, "add", "-b", "invalid-"+tc.name, dest, "--checkpoint", tc.id, "--no-launch")
+			require.Error(t, err, "%s %s", out, diag)
+			if tc.name == "foreign" {
+				require.Contains(t, string(out)+string(diag), "different project")
+			}
+			require.NoDirExists(t, dest)
+			require.False(t, tuiTestBranchExists(t, tc.directory, "invalid-"+tc.name))
+			requireNoCheckpointRegistryEntry(t, home, dest)
+			require.NoFileExists(t, filepath.Join(dest, "setup-ran"))
+		})
+	}
+}
+
+func TestCheckpointSubprocessCopyConflicts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink and setup command")
+	}
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, _ := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	require.NoError(t, os.Mkdir(filepath.Join(root, "real"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "real", "file"), []byte("base\n"), 0600))
+	require.NoError(t, os.Symlink("real", filepath.Join(root, "alias")))
+	runTUITestGit(t, root, "add", ".")
+	runTUITestGit(t, root, "commit", "-m", "copy fixture")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "real", "file"), []byte("saved\n"), 0600))
+	out, diag, err := runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "save", "--label", "copy")
+	require.NoError(t, err, "%s %s", out, diag)
+	var item struct{ ID string }
+	require.NoError(t, json.Unmarshal(out, &item))
+	original, err := os.ReadFile(filepath.Join(home, "config.toml"))
+	require.NoError(t, err)
+	configure := func(pattern string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), append(append([]byte(nil), original...), []byte(fmt.Sprintf("\n[[repository_settings]]\nrepository = \"**\"\ncopy_files = [%q]\nsetup_commands = [\"touch setup-ran\"]\n", pattern))...), 0600))
+	}
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "lexical")
+	configure("real/file")
+	out, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "copy-conflict", dest, "--checkpoint", item.ID, "--no-launch")
+	require.Error(t, err)
+	require.Contains(t, string(out)+string(diag), "conflicts with restored path")
+	require.NoDirExists(t, dest)
+	require.False(t, tuiTestBranchExists(t, root, "copy-conflict"))
+	requireNoCheckpointRegistryEntry(t, home, dest)
+	configure("alias/file")
+	dest = filepath.Join(dir, "resolved")
+	out, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "resolved-conflict", dest, "--checkpoint", item.ID, "--no-launch")
+	require.Error(t, err)
+	require.Contains(t, string(out)+string(diag), "kwt remove -f -b --force-delete-branch")
+	require.FileExists(t, filepath.Join(dest, "real", "file"))
+	require.NoFileExists(t, filepath.Join(dest, "setup-ran"))
+	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), original, 0600))
+	dest = filepath.Join(dir, "retry")
+	out, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "copy-conflict", dest, "--checkpoint", item.ID, "--no-launch")
+	require.NoError(t, err, "%s %s", out, diag)
+}
+
+func TestCheckpointSubprocessPRProtectionAndExpiration(t *testing.T) {
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, linked := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	t.Setenv("KWT_HOME", home)
+	trees, err := openSharedWorktrees(t, git.New(root)).List(t.Context(), shared.IdentityPolicy{FileName: "kwt-generation", Generate: true})
+	require.NoError(t, err)
+	var generation string
+	for _, tree := range trees {
+		if tree.Path == linked {
+			generation = tree.Generation
+		}
+	}
+	require.NotEmpty(t, generation)
+	require.NoError(t, pullrequest.NewFileStore(prStorePath()).Update(t.Context(), func(records map[string]pullrequest.Provenance) error {
+		records["record"] = pullrequest.Provenance{Workspace: pullrequest.Workspace{Path: linked, Generation: generation}}
+		return nil
+	}))
+	require.NoError(t, os.WriteFile(filepath.Join(linked, "README.md"), []byte("edit\n"), 0600))
+	out, diag, err := runInventoryCommand(t, binary, home, linked, "checkpoint", "--json", "save", "--label", "pr")
+	require.NoError(t, err, "%s %s", out, diag)
+	var item struct {
+		ID    string
+		Local bool
+	}
+	require.NoError(t, json.Unmarshal(out, &item))
+	require.False(t, item.Local)
+	prID := item.ID
+	dest := filepath.Join(t.TempDir(), "expires")
+	out, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "expiring", dest, "--expires", "1d", "--no-launch")
+	require.NoError(t, err, "%s %s", out, diag)
+	require.NoError(t, os.WriteFile(filepath.Join(dest, "README.md"), []byte("expiring edit\n"), 0600))
+	out, diag, err = runInventoryCommand(t, binary, home, dest, "checkpoint", "--json", "save", "--label", "expires")
+	require.NoError(t, err, "%s %s", out, diag)
+	require.NoError(t, json.Unmarshal(out, &item))
+	require.False(t, item.Local)
+	if runtime.GOOS != "windows" {
+		f, err := os.OpenFile(filepath.Join(home, "config.toml"), os.O_APPEND|os.O_WRONLY, 0)
+		require.NoError(t, err)
+		_, err = f.WriteString("\n[[repository_settings]]\nrepository = \"**\"\nsetup_commands = [\"touch setup-ran\"]\n")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		for _, tc := range []struct{ name, id string }{{"pr", prID}, {"expires", item.ID}} {
+			fork := filepath.Join(t.TempDir(), "fork")
+			out, diag, err := runInventoryCommand(t, binary, home, root, "add", "-b", "unreviewed-"+tc.name, fork, "--checkpoint", tc.id)
+			require.NoError(t, err, "%s %s", out, diag)
+			require.Contains(t, string(out), "Review")
+			require.NoFileExists(t, filepath.Join(fork, "setup-ran"))
+		}
+	}
+}
+
+func TestCheckpointSubprocessInterruptedCheckout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX checkout hook and signals")
+	}
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, _ := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "README.md"), []byte("saved\n"), 0600))
+	out, diag, err := runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "save", "--label", "interrupt")
+	require.NoError(t, err, "%s %s", out, diag)
+	var item struct{ ID string }
+	require.NoError(t, json.Unmarshal(out, &item))
+	f, err := os.OpenFile(filepath.Join(home, "config.toml"), os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString("\n[[repository_settings]]\nrepository = \"**\"\nsetup_commands = [\"touch setup-ran\"]\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	parent := t.TempDir()
+	entered, release := filepath.Join(parent, "entered"), filepath.Join(parent, "release")
+	hooks := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\ntouch %q\nwhile test ! -e %q; do sleep 0.1; done\n", entered, release)
+	require.NoError(t, os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte(script), 0700))
+	runTUITestGit(t, root, "config", "core.hooksPath", hooks)
+	dest := filepath.Join(parent, "fork")
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, binary, "add", "-b", "interrupted", dest, "--checkpoint", item.ID, "--no-launch")
+	command.Dir = root
+	command.Env = append(os.Environ(), "KWT_HOME="+home)
+	var output bytes.Buffer
+	command.Stdout = &output
+	command.Stderr = &output
+	require.NoError(t, command.Start())
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0600); _ = command.Process.Kill() })
+	require.Eventually(t, func() bool { _, err := os.Stat(entered); return err == nil }, 10*time.Second, 20*time.Millisecond)
+	require.NoError(t, command.Process.Signal(os.Interrupt))
+	require.NoError(t, os.WriteFile(release, nil, 0600))
+	err = command.Wait()
+	require.Error(t, err)
+	require.Contains(t, output.String(), "kwt remove -f -b --force-delete-branch")
+	require.NoFileExists(t, filepath.Join(dest, "setup-ran"))
+	out, diag, err = runInventoryCommand(t, binary, home, root, "remove", "-f", "-b", "--force-delete-branch", dest)
+	require.NoError(t, err, "%s %s", out, diag)
+	runTUITestGit(t, root, "config", "--unset", "core.hooksPath")
+	out, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "interrupted", dest, "--checkpoint", item.ID, "--no-launch")
+	require.NoError(t, err, "%s %s", out, diag)
+}
+
+func TestCheckpointSubprocessPrunedBase(t *testing.T) {
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, linked := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, "README.md"), []byte("unique base\n"), 0600))
+	runTUITestGit(t, linked, "add", "README.md")
+	runTUITestGit(t, linked, "commit", "-m", "unique base")
+	require.NoError(t, os.WriteFile(filepath.Join(linked, "README.md"), []byte("saved\n"), 0600))
+	out, diag, err := runInventoryCommand(t, binary, home, linked, "checkpoint", "--json", "save", "--label", "unreachable")
+	require.NoError(t, err, "%s %s", out, diag)
+	var item struct{ ID, Base string }
+	require.NoError(t, json.Unmarshal(out, &item))
+	runTUITestGit(t, root, "worktree", "remove", "--force", linked)
+	runTUITestGit(t, root, "branch", "-D", "feature")
+	runTUITestGit(t, root, "reflog", "expire", "--expire=now", "--all")
+	runTUITestGit(t, root, "gc", "--prune=now")
+	dest := filepath.Join(t.TempDir(), "fork")
+	out, diag, err = runInventoryCommand(t, binary, home, root, "add", "-b", "pruned", dest, "--checkpoint", item.ID, "--no-launch")
+	require.Error(t, err)
+	require.Contains(t, string(out)+string(diag), item.Base)
+	require.NoDirExists(t, dest)
+	require.False(t, tuiTestBranchExists(t, root, "pruned"))
+	reg, err := registry.NewAt(home)
+	require.NoError(t, err)
+	_, ok := reg.Get(dest)
+	require.False(t, ok)
 }

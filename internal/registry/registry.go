@@ -773,16 +773,18 @@ func (r *Registry) Get(path string) (*WorktreeEntry, bool) {
 	return &copied, true
 }
 
-// CheckpointOriginUntrusted treats legacy entries with no recorded origin as unknown.
-func (r *Registry) CheckpointOriginUntrusted(path string) bool {
-	_, ok := r.Get(path)
-	return ok
-}
-
-// HasRemoteOrigin reports whether this checkout has held unreviewed content.
-func (r *Registry) HasRemoteOrigin(path string) bool {
-	entry, ok := r.Get(path)
-	return ok && (entry.RemoteOrigin || entry.UnreviewedRemoteSource)
+// CheckpointOriginUntrusted treats entries by path or live generation as unknown
+// or remote provenance. An empty generation cannot be bound to an identity.
+func (r *Registry) CheckpointOriginUntrusted(path, generation string) bool {
+	if _, ok := r.Get(path); ok || generation == "" {
+		return true
+	}
+	for _, entry := range r.List() {
+		if entry.Generation == generation {
+			return true
+		}
+	}
+	return false
 }
 
 // IsUnreviewedRemoteSource reports whether path was created from remote

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -36,6 +37,13 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 		return shared.CreateResult{}, err
 	}
 	opts.Path = path
+	if opts.LocalBase != "" || opts.HandoffBase != "" {
+		if _, err := os.Lstat(path); err == nil {
+			return shared.CreateResult{}, fmt.Errorf("worktree destination already exists: %s", path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return shared.CreateResult{}, fmt.Errorf("inspect worktree destination: %w", err)
+		}
+	}
 	if opts.LocalBase != "" && (opts.HandoffBase != "" || opts.Source != "" || !opts.NewBranch || len(opts.Takes) > 0) {
 		return shared.CreateResult{}, errors.New("local base requires a fresh local branch")
 	}

@@ -389,6 +389,30 @@ func (m *Manager) applyTakes(ctx context.Context, root, dst, patch string, takes
 	return copies, ctx.Err()
 }
 
+// CheckCheckpointCopyPaths rejects lexical conflicts before acquiring a checkout.
+func (m *Manager) CheckCheckpointCopyPaths(restored []string) error {
+	copies, err := m.takeCopyMatches()
+	if err != nil {
+		return err
+	}
+	return checkCheckpointLexicalCopies(copies, restored)
+}
+
+func checkCheckpointLexicalCopies(copies, restored []string) error {
+	for _, file := range copies {
+		for _, path := range restored {
+			if overlaps(filepath.ToSlash(file), path) {
+				return checkpointCopyConflict(file, path)
+			}
+		}
+	}
+	return nil
+}
+
+func checkpointCopyConflict(file, path string) error {
+	return fmt.Errorf("copy_files match %q conflicts with restored path %q", file, path)
+}
+
 // RunCheckpointSetup checks every destination before copying any files.
 func (m *Manager) RunCheckpointSetup(ctx context.Context, branch, dst string, restored []string) error {
 	if err := ctx.Err(); err != nil {
@@ -412,6 +436,11 @@ func (m *Manager) RunCheckpointSetup(ctx context.Context, branch, dst string, re
 // before setup starts. Takes already reject lexical overlaps while capturing;
 // checkpoints must also reject lexical and bidirectional resolved overlaps.
 func checkCopyDestinations(dst string, copies, selected []string, checkpoint bool) error {
+	if checkpoint {
+		if err := checkCheckpointLexicalCopies(copies, selected); err != nil {
+			return err
+		}
+	}
 	root, err := filepath.EvalSymlinks(dst)
 	if err != nil {
 		return err
@@ -441,8 +470,8 @@ func checkCopyDestinations(dst string, copies, selected []string, checkpoint boo
 			}
 			if checkpoint {
 				selectedRel, err := filepath.Rel(root, resolvedSelected[i])
-				if err != nil || overlaps(filepath.ToSlash(file), path) || overlaps(filepath.ToSlash(rel), filepath.ToSlash(selectedRel)) {
-					return fmt.Errorf("copy_files match %q conflicts with restored path %q", file, path)
+				if err != nil || overlaps(filepath.ToSlash(rel), filepath.ToSlash(selectedRel)) {
+					return checkpointCopyConflict(file, path)
 				}
 			} else if resolved != copyPath {
 				rel, err := filepath.Rel(resolvedSelected[i], resolved)

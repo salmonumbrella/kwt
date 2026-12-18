@@ -101,7 +101,7 @@ the checkout and explicitly open it. Opening does not run repository setup.`,
 
   # Create worktree expiring in 1 hour
   kwt add --expires 1h hotfix/quick-test`,
-	RunE:              runAdd,
+	RunE:              withGracefulSignals(runAdd),
 	ValidArgsFunction: getBranchCompletions,
 }
 
@@ -363,7 +363,6 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		var protectedNames []string
 		if launch {
 			protectedNames = credentials.ProtectedNames(ctx.Config)
-			launchRunner = newAddWorkspaceRunner(ctx.Config, protectedNames)
 		}
 		err = guard.run(commandContext, func() error {
 			var created shared.CreateResult
@@ -420,6 +419,7 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			}
 			publishFleetBestEffortForCommand(cmd, ctx.Config)
 			if launch {
+				launchRunner = newAddWorkspaceRunner(ctx.Config, protectedNames)
 				projects := []models.Project(nil)
 				if guard.claim != nil {
 					projects = []models.Project{guard.claim.Registration.Effective}
