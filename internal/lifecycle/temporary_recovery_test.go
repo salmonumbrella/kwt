@@ -267,6 +267,14 @@ func TestTemporaryRecoveryInvalidLeasePreservesCheckout(t *testing.T) {
 	require.Contains(t, got.Message, "unsupported temporary lease version 2; this kwt reads version 1, upgrade kwt")
 	require.NotContains(t, got.Message, "unreadable")
 	require.DirExists(t, l.Path)
+
+	// A lease with no version is corrupt, not newer, so it must not advise upgrading.
+	require.NoError(t, os.WriteFile(file, []byte("{}"), 0600))
+	got = reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
+	require.Equal(t, "path_unavailable", got.Reason, got.Message)
+	require.Contains(t, got.Message, "invalid temporary run lease")
+	require.NotContains(t, got.Message, "upgrade")
+	require.DirExists(t, l.Path)
 }
 
 func TestTemporaryRecoveryGenerationChangedMarker(t *testing.T) {

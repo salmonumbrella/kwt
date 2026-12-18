@@ -44,7 +44,7 @@ func TemporaryLeaseDir() (string, error) {
 }
 
 func (l TemporaryLease) Validate() error {
-	if l.Version != 1 {
+	if l.Version > 1 {
 		return fmt.Errorf("unsupported temporary lease version %d; this kwt reads version 1, upgrade kwt", l.Version)
 	}
 	if l.malformed() {
@@ -54,7 +54,7 @@ func (l TemporaryLease) Validate() error {
 }
 
 func (l TemporaryLease) malformed() bool {
-	return shared.ValidateWorktreeGeneration(l.RunID) != nil || !filepath.IsAbs(l.CommonDir) || !filepath.IsAbs(l.Path) || filepath.Base(l.Path) != "checkout" || !strings.HasPrefix(filepath.Base(filepath.Dir(l.Path)), "kwt-exec-") || l.Head == "" || l.RunnerPID <= 0 || l.RunnerIdentity == ""
+	return l.Version != 1 || shared.ValidateWorktreeGeneration(l.RunID) != nil || !filepath.IsAbs(l.CommonDir) || !filepath.IsAbs(l.Path) || filepath.Base(l.Path) != "checkout" || !strings.HasPrefix(filepath.Base(filepath.Dir(l.Path)), "kwt-exec-") || l.Head == "" || l.RunnerPID <= 0 || l.RunnerIdentity == ""
 }
 
 func (l TemporaryLease) validateState() error {
