@@ -162,13 +162,13 @@ func temporaryPartialRemoval(cleanup func() error, err error) error {
 }
 
 // temporaryClaim rechecks the checkout and processes under the removal claim.
-func temporaryClaim(ctx context.Context, l appworktree.TemporaryLease, cfg *models.Config, cleanup *func() error) func(context.Context, func() error, func() (shared.RemovalResult, error)) (bool, error) {
+func temporaryClaim(ctx context.Context, l appworktree.TemporaryLease, cfg *models.Config, cleanup *func() error, checkProcesses func(context.Context, string) error) func(context.Context, func() error, func() (shared.RemovalResult, error)) (bool, error) {
 	return func(_ context.Context, _ func() error, removeWorktree func() (shared.RemovalResult, error)) (bool, error) {
 		if err := temporaryCheckoutUnchanged(ctx, l); err != nil {
 			return false, err
 		}
 		var err error
-		if *cleanup, err = temporaryGuards(ctx, l, cfg, rejectProcessesUsingWorktree); err != nil {
+		if *cleanup, err = temporaryGuards(ctx, l, cfg, checkProcesses); err != nil {
 			return false, err
 		}
 		result, err := removeWorktree()
@@ -180,10 +180,10 @@ func temporaryClaim(ctx context.Context, l appworktree.TemporaryLease, cfg *mode
 }
 
 // removeTemporaryCheckout removes the checkout under a claim that rechecks it.
-func removeTemporaryCheckout(ctx context.Context, s *shared.Scope, l appworktree.TemporaryLease, cfg *models.Config) (func() error, error) {
+func removeTemporaryCheckout(ctx context.Context, s *shared.Scope, l appworktree.TemporaryLease, cfg *models.Config, checkProcesses func(context.Context, string) error) (func() error, error) {
 	var cleanup func() error
 	req := temporaryRequest(l)
-	req.Claim = temporaryClaim(ctx, l, cfg, &cleanup)
+	req.Claim = temporaryClaim(ctx, l, cfg, &cleanup, checkProcesses)
 	_, err := s.Remove(ctx, req)
 	return cleanup, err
 }
@@ -196,6 +196,24 @@ func (e *temporaryError) Error() string { return e.message }
 // It must be used sequentially; removal always rechecks processes under the claim.
 type TemporaryReviewer struct {
 	snapshot *worktreeProcessSnapshot
+	// scan replaces the system process scan so tests do not depend on the host's processes.
+	scan func(context.Context) (worktreeProcessSnapshot, error)
+}
+
+func (r *TemporaryReviewer) freshSnapshot(ctx context.Context) (worktreeProcessSnapshot, error) {
+	if r.scan != nil {
+		return r.scan(ctx)
+	}
+	return systemWorktreeProcessSnapshot(ctx)
+}
+
+// claimProcesses always scans afresh: the removal claim must not trust an advisory snapshot.
+func (r *TemporaryReviewer) claimProcesses(ctx context.Context, path string) error {
+	snapshot, err := r.freshSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	return snapshot.reject(path)
 }
 
 func (r *TemporaryReviewer) checkProcesses(ctx context.Context, path string) error {
@@ -203,7 +221,7 @@ func (r *TemporaryReviewer) checkProcesses(ctx context.Context, path string) err
 		return nil
 	}
 	// A rejection from a cached snapshot may be stale, so confirm it with a fresh scan.
-	snapshot, err := systemWorktreeProcessSnapshot(ctx)
+	snapshot, err := r.freshSnapshot(ctx)
 	if err != nil {
 		return err
 	}
@@ -295,7 +313,7 @@ func (r *TemporaryReviewer) ReviewTemporaryRun(ctx context.Context, cfg *models.
 					return err
 				}
 			}
-		} else if cleanup, err = removeTemporaryCheckout(ctx, s, l, cfg); err != nil {
+		} else if cleanup, err = removeTemporaryCheckout(ctx, s, l, cfg, r.claimProcesses); err != nil {
 			return err
 		}
 		if err := cleanup(); err != nil {

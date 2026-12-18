@@ -17,7 +17,7 @@ import (
 	"go.kenn.io/kwt/pkg/models"
 )
 
-func TestTemporaryRecoveryLiveGroupOutsideCheckout(t *testing.T) {
+func TestTemporaryRecoveryLiveGroupNamesGroup(t *testing.T) {
 	file, l, _ := temporaryRecoveryFixture(t)
 	l.State = "running"
 	l.RunnerPGID = syscall.Getpgrp()
@@ -25,20 +25,10 @@ func TestTemporaryRecoveryLiveGroupOutsideCheckout(t *testing.T) {
 	require.NoError(t, l.Write(filepath.Dir(file)))
 	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
-	require.Contains(t, got.Message, "process group")
-	require.DirExists(t, l.Path)
-	require.FileExists(t, file)
-}
-
-func TestTemporaryRecoveryLiveGroupNamesGroup(t *testing.T) {
-	file, l, _ := temporaryRecoveryFixture(t)
-	l.State = "running"
-	l.RunnerPGID = syscall.Getpgrp()
-	require.NoError(t, l.Write(filepath.Dir(file)))
-	got := reviewTemporaryRun(t.Context(), &models.Config{}, file, true)
-	require.Equal(t, "worktree_in_use", got.Reason, got.Message)
 	require.Contains(t, got.Message, "process group "+strconv.Itoa(l.RunnerPGID))
 	require.Contains(t, got.Message, "invoking shell")
+	require.DirExists(t, l.Path)
+	require.FileExists(t, file)
 }
 
 func TestTemporaryRecoveryMissingCheckoutLiveChild(t *testing.T) {
@@ -100,10 +90,11 @@ func TestTemporaryRecoveryRechecksProcessesUnderClaim(t *testing.T) {
 
 func TestTemporaryReviewerRefreshesRejectedSnapshot(t *testing.T) {
 	file, lease, _ := temporaryRecoveryFixture(t)
-	reviewer := TemporaryReviewer{snapshot: &worktreeProcessSnapshot{uninspectablePIDs: []int32{2147483647}}}
+	reviewer := TemporaryReviewer{snapshot: &worktreeProcessSnapshot{uninspectablePIDs: []int32{2147483647}}, scan: noProcesses}
 	got := reviewer.ReviewTemporaryRun(t.Context(), &models.Config{}, file, true)
 	require.Equal(t, "removed", got.Reason, got.Message)
 	require.NoDirExists(t, lease.Path)
+	require.Empty(t, reviewer.snapshot.uninspectablePIDs, "the rejected snapshot must be replaced by a fresh scan")
 }
 
 func TestTemporaryRecoveryPartialRemovalCleansCore(t *testing.T) {

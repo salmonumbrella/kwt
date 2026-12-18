@@ -147,6 +147,16 @@ func TestPruneInvalidUsageWinsOverGitVersionCheck(t *testing.T) {
 			setup:  func() { pruneMerged, pruneForce = true, true },
 			needle: "incompatible_flags",
 		},
+		{
+			name:   "temporary expired",
+			setup:  func() { pruneTemporary, pruneExpired = true, true },
+			needle: "incompatible_policies",
+		},
+		{
+			name:   "temporary force",
+			setup:  func() { pruneTemporary, pruneForce = true, true },
+			needle: "incompatible_flags",
+		},
 	}
 
 	for _, tt := range tests {
@@ -669,6 +679,7 @@ exec "$REAL_GIT" "$@"
 
 func resetPruneCommandFlags(t *testing.T) {
 	t.Helper()
+	oldPruneTemporary := pruneTemporary
 	oldPruneExpired := pruneExpired
 	oldPruneMerged := pruneMerged
 	oldPruneDryRun := pruneDryRun
@@ -681,6 +692,7 @@ func resetPruneCommandFlags(t *testing.T) {
 	oldRemoveExpired := removePruneExpiredWorktree
 	oldRequireMaintenanceGitVersion := requireMaintenanceGitVersion
 	t.Cleanup(func() {
+		pruneTemporary = oldPruneTemporary
 		pruneExpired = oldPruneExpired
 		pruneMerged = oldPruneMerged
 		pruneDryRun = oldPruneDryRun

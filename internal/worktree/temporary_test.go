@@ -21,6 +21,7 @@ func TestExecTempDiscardPreservesChangedCheckout(t *testing.T) {
 			t.Setenv("TMPDIR", t.TempDir())
 			t.Setenv("TMP", os.Getenv("TMPDIR"))
 			t.Setenv("TEMP", os.Getenv("TMPDIR"))
+			t.Setenv("KWT_HOME", t.TempDir())
 			checkout, err := CreateTemporary(t.Context(), git.New(repo.Path), "HEAD", false)
 			require.NoError(t, err)
 			path := checkout.Path()
@@ -49,6 +50,9 @@ func TestExecTempDiscardPreservesChangedCheckout(t *testing.T) {
 				require.Contains(t, err.Error(), "left temporary directory: "+filepath.Dir(path))
 				require.NoDirExists(t, path)
 				require.FileExists(t, filepath.Join(filepath.Dir(path), "extra"))
+				// The lease outlives the failed discard, so recovery can still find the leftover directory.
+				_, err = ReadTemporaryLease(filepath.Join(checkout.leaseDir, checkout.lease.RunID+".json"))
+				require.NoError(t, err)
 				return
 			}
 			require.Contains(t, err.Error(), "left temporary checkout: "+path)

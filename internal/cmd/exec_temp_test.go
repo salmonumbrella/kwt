@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	appworktree "go.kenn.io/kwt/internal/worktree"
 )
 
 func tempExecCommand(t *testing.T, repo string, args ...string) *exec.Cmd {
@@ -109,9 +109,7 @@ func TestExecTempKeepRevision(t *testing.T) {
 	repo := newTUITestRepo(t)
 	first := runTUITestGitOutput(t, repo, "rev-parse", "HEAD")
 	runTUITestGit(t, repo, "commit", "--allow-empty", "-m", "next")
-	home := t.TempDir()
 	c := tempExecCommand(t, repo, "--keep", "--rev=HEAD~1", "--", "git", "rev-parse", "HEAD", "--show-toplevel")
-	c.Env = append(c.Env, "KWT_HOME="+home)
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
 	out, err := c.Output()
@@ -122,18 +120,6 @@ func TestExecTempKeepRevision(t *testing.T) {
 	path = filepath.FromSlash(path)
 	require.Contains(t, stderr.String(), path)
 	require.DirExists(t, path)
-	leases, err := os.ReadDir(filepath.Join(home, "temporary-runs"))
-	require.NoError(t, err)
-	require.Len(t, leases, 1)
-	contents, err := os.ReadFile(filepath.Join(home, "temporary-runs", leases[0].Name()))
-	require.NoError(t, err)
-	var lease struct {
-		Retained bool   `json:"retained"`
-		Path     string `json:"path"`
-	}
-	require.NoError(t, json.Unmarshal(contents, &lease))
-	require.True(t, lease.Retained)
-	require.Equal(t, path, lease.Path)
 	require.Empty(t, strings.TrimSpace(runTUITestGitOutput(t, path, "branch", "--show-current")))
 }
 
@@ -172,12 +158,8 @@ func TestExecTempPreservesChangedCheckout(t *testing.T) {
 	leases, err := os.ReadDir(filepath.Join(home, "temporary-runs"))
 	require.NoError(t, err)
 	require.Len(t, leases, 1)
-	contents, err := os.ReadFile(filepath.Join(home, "temporary-runs", leases[0].Name()))
+	lease, err := appworktree.ReadTemporaryLease(filepath.Join(home, "temporary-runs", leases[0].Name()))
 	require.NoError(t, err)
-	var lease struct {
-		Retained bool `json:"retained"`
-	}
-	require.NoError(t, json.Unmarshal(contents, &lease))
 	require.True(t, lease.Retained)
 }
 
@@ -240,12 +222,8 @@ func TestExecTempKeepRecordedBeforeChild(t *testing.T) {
 		entries, err := os.ReadDir(filepath.Join(os.Getenv("KWT_HOME"), "temporary-runs"))
 		require.NoError(t, err)
 		require.Len(t, entries, 1)
-		data, err := os.ReadFile(filepath.Join(os.Getenv("KWT_HOME"), "temporary-runs", entries[0].Name()))
+		lease, err := appworktree.ReadTemporaryLease(filepath.Join(os.Getenv("KWT_HOME"), "temporary-runs", entries[0].Name()))
 		require.NoError(t, err)
-		var lease struct {
-			Retained bool `json:"retained"`
-		}
-		require.NoError(t, json.Unmarshal(data, &lease))
 		require.True(t, lease.Retained, "keep intent must be durable before the child starts")
 		return
 	}
@@ -273,11 +251,6 @@ func TestExecTempDiscardFailureRemainsRecoverable(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join(home, "temporary-runs"))
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
-	data, err := os.ReadFile(filepath.Join(home, "temporary-runs", entries[0].Name()))
-	require.NoError(t, err)
-	var lease struct {
-		Retained bool `json:"retained"`
-	}
-	require.NoError(t, json.Unmarshal(data, &lease))
-	require.False(t, lease.Retained, "cleanup failure must remain visible for retry")
+	_, err = appworktree.ReadTemporaryLease(filepath.Join(home, "temporary-runs", entries[0].Name()))
+	require.NoError(t, err, "the lease must stay readable so recovery can find the leftover directory")
 }

@@ -201,11 +201,6 @@ func TestExecTempInterruptedRecovery(t *testing.T) {
 	leases, err := os.ReadDir(filepath.Join(home, "temporary-runs"))
 	require.NoError(t, err)
 	require.Len(t, leases, 1)
-	for _, flags := range [][]string{{"prune", "--temporary", "--expired", "--json"}, {"prune", "--temporary", "--force", "--json"}} {
-		out, err = invoke(flags...)
-		require.Error(t, err)
-		require.Contains(t, out, "incompatible_")
-	}
 	require.NoError(t, syscall.Kill(-c.Process.Pid, syscall.SIGKILL))
 	require.Eventually(t, func() bool { return errors.Is(syscall.Kill(-c.Process.Pid, 0), syscall.ESRCH) }, 10*time.Second, 20*time.Millisecond)
 	out, err = invoke("prune", "--temporary", "--dry-run", "--json")
