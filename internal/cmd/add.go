@@ -55,8 +55,8 @@ If no path is provided, it will be generated based on the configuration template
 Use -i flag to interactively select a branch using fuzzy finder.
 
 When -b creates a branch, kwt fetches origin and starts from its default branch.
-If the fetch fails, kwt uses the cached default ref if present, then local
-main, master, or the primary worktree branch. Repository setup runs
+If that remote base is unavailable, it falls back to local main, then master,
+then the branch checked out in the primary worktree. Repository setup runs
 automatically when -b creates a new branch.
 
 With -b, --checkpoint ID restores the saved tracked edits before setup.

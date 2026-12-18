@@ -410,9 +410,8 @@ control-path quoting or the SSH/SFTP `-p` versus `-P` distinction.
 ## `kwt add` and `kwt branches`
 
 When `kwt add -b` creates a branch, it fetches `origin` and starts from its
-default branch. If the fetch fails, it uses the previously fetched default
-ref if present, then local `main`, `master`, or the branch checked out in the
-primary worktree.
+default branch. If that remote base is unavailable, it falls back to local
+`main`, then `master`, then the branch checked out in the primary worktree.
 
 To start at the current checkout's `HEAD` and bring selected changes along,
 repeat `--take` with `-b`:

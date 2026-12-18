@@ -144,16 +144,9 @@ func (b *patchBuffer) Write(p []byte) (int, error) {
 }
 
 func handoffDiff(ctx context.Context, g *git.Git, base string) ([]byte, error) {
-	return handoffDiffIndex(ctx, g, base, nil, false)
-}
-
-func handoffDiffIndex(ctx context.Context, g *git.Git, base string, env map[string]string, cached bool) ([]byte, error) {
 	args := []string{"-c", "core.quotePath=true", "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules=none"}
-	if cached {
-		args = append(args, "--cached")
-	}
 	var dst patchBuffer
-	if err := g.RunToWriterWithEnvironment(&dst, env, append(args, base, "--")...); err != nil {
+	if err := g.RunToWriterWithEnvironment(&dst, nil, append(args, base, "--")...); err != nil {
 		return nil, handoffCommandError(ctx, err, "cannot generate handoff patch")
 	}
 	return dst.buf.Bytes(), nil
@@ -358,10 +351,6 @@ func (b *Handoff) Verify(ctx context.Context, root string, expected *CheckpointD
 	head, err := g.RunCommand("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil || strings.TrimSpace(head) != b.Base {
 		return errors.New("checkpoint checkout HEAD changed")
-	}
-	unmerged, err := handoffOutput(ctx, g, nil, nil, "ls-files", "-u", "-z")
-	if err != nil || len(unmerged) != 0 {
-		return errors.New("checkpoint index has unmerged entries")
 	}
 	flags, err := handoffOutput(ctx, g, nil, nil, "ls-files", "-v", "-z")
 	if err != nil {
