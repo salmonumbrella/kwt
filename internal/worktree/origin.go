@@ -96,7 +96,7 @@ func BaseInDefaultHistory(ctx context.Context, root, base string) (bool, string)
 	if err != nil {
 		return false, "cannot inspect default history"
 	}
-	ref, err := localDefaultBase(ctx, repo, execution)
+	ref, err := localDefaultBase(ctx, repo, execution, true)
 	if err != nil {
 		return false, "cannot resolve default history"
 	}

@@ -158,20 +158,20 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 func defaultWorktreeBase(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions) (string, error) {
 	const remoteRef = "refs/kwt/origin/default"
 	_, remoteErr := execution.Runner.Output(ctx, execution.Path, "fetch", "origin", "+HEAD:"+remoteRef)
-	ref, err := localDefaultBase(ctx, repo, execution)
+	ref, err := localDefaultBase(ctx, repo, execution, remoteErr == nil)
 	if err != nil {
 		return "", fmt.Errorf("could not resolve default worktree base: remote default unavailable (%v); %w", remoteErr, err)
 	}
 	return ref, nil
 }
 
-func localDefaultBase(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions) (string, error) {
+func localDefaultBase(ctx context.Context, repo *shared.Repository, execution shared.RepositoryOptions, useCached bool) (string, error) {
 	const remoteRef = "refs/kwt/origin/default"
 	exists := func(ref string) bool {
 		_, err := execution.Runner.Output(ctx, execution.Path, "show-ref", "--verify", "--quiet", ref)
 		return err == nil
 	}
-	if exists(remoteRef) {
+	if useCached && exists(remoteRef) {
 		return remoteRef, nil
 	}
 	for _, branch := range []string{"main", "master"} {

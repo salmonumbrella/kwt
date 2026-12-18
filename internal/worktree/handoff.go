@@ -336,15 +336,11 @@ func validateHandoff(ctx context.Context, root string, b *Handoff) (*Handoff, er
 		return nil, err
 	}
 
-	patch, err := handoffDiffIndex(ctx, g, b.Base, env, true)
-	if err != nil {
-		return nil, err
-	}
-	b.expected = &CheckpointDelta{raw: raw, patch: patch}
+	b.expected = &CheckpointDelta{raw: raw}
 	return b, nil
 }
 
-type CheckpointDelta struct{ raw, patch []byte }
+type CheckpointDelta struct{ raw []byte }
 
 func (b *Handoff) CheckFork(ctx context.Context, root string) (*CheckpointDelta, error) {
 	_, err := validateHandoff(ctx, root, b)
@@ -407,11 +403,53 @@ func (b *Handoff) Verify(ctx context.Context, root string, expected *CheckpointD
 		}
 		rest = next
 	}
-	patch, err := handoffDiff(ctx, g, b.Base)
+	// Stage into an isolated copy of the index, retaining intent-to-add entries
+	// without changing the checkout's index or writing blobs into its object store.
+	dir, err := os.MkdirTemp("", "kwt-verify-")
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(patch, expected.patch) {
+	defer os.RemoveAll(dir)
+	gitPath := func(name string) (string, error) {
+		value, err := g.RunCommand("rev-parse", "--git-path", name)
+		if err != nil {
+			return "", err
+		}
+		value = strings.TrimSuffix(value, "\n")
+		if !filepath.IsAbs(value) {
+			value = filepath.Join(root, value)
+		}
+		return value, nil
+	}
+	index, err := gitPath("index")
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(index)
+	if err != nil {
+		return err
+	}
+	privateIndex := filepath.Join(dir, "index")
+	if err := os.WriteFile(privateIndex, data, 0600); err != nil {
+		return err
+	}
+	objects, err := gitPath("objects")
+	if err != nil {
+		return err
+	}
+	privateObjects := filepath.Join(dir, "objects")
+	if err := os.Mkdir(privateObjects, 0700); err != nil {
+		return err
+	}
+	env := map[string]string{"GIT_INDEX_FILE": privateIndex, "GIT_OBJECT_DIRECTORY": privateObjects, "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoteAlternate(objects)}
+	if _, err := g.RunBytesWithEnvironment(env, "add", "-u", "--"); err != nil {
+		return handoffCommandError(ctx, err, "cannot inspect checkpoint worktree")
+	}
+	actual, err := handoffOutput(ctx, g, nil, env, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", b.Base, "--")
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(actual, expected.raw) {
 		return errors.New("checkpoint worktree differs from saved edits")
 	}
 	return nil

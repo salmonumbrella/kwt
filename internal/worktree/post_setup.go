@@ -296,5 +296,8 @@ func (m *Manager) RunCheckpointSetup(ctx context.Context, branch, dst string, ma
 			}
 		}
 	}
+	if err := verify(); err != nil {
+		return err
+	}
 	return ctx.Err()
 }

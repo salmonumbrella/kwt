@@ -527,3 +527,47 @@ func TestCheckpointRollbackPreservesOnRegistryOwnershipChange(t *testing.T) {
 	require.DirExists(t, dst)
 	require.True(t, tuiTestBranchExists(t, source, "preserve-fork"))
 }
+
+func TestCheckpointSetupRejectsChangedSavedDelta(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	source, _ := handoffFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
+	item, err := worktree.SaveCheckpoint(t.Context(), source, t.TempDir(), "snapshot", nil)
+	require.NoError(t, err)
+	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	require.NoError(t, err)
+	cfg := &models.Config{RepositorySettings: []models.RepositorySetting{{Repository: "**", SetupCommands: []string{"printf 'setup changed\\n' > README.md"}}}}
+	manager := worktree.New(git.NewWithContext(t.Context(), source), cfg)
+	dst := filepath.Join(t.TempDir(), "fork")
+	_, err = forkCheckpoint(t.Context(), manager, source, "setup-change", dst, item.Handoff, true, expected)
+	require.ErrorContains(t, err, "checkpoint worktree differs from saved edits")
+	require.ErrorContains(t, err, dst)
+	require.ErrorContains(t, err, "kwt remove --if-generation")
+	data, err := os.ReadFile(filepath.Join(dst, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "setup changed\n", string(data))
+}
+
+func TestCheckpointForkAfterSourceAttributesChange(t *testing.T) {
+	source, _ := handoffFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(source, ".gitattributes"), []byte("*.txt diff\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(source, "example.txt"), []byte("base\n"), 0644))
+	runTUITestGit(t, source, "add", ".gitattributes", "example.txt")
+	runTUITestGit(t, source, "commit", "-m", "attribute fixture")
+	require.NoError(t, os.WriteFile(filepath.Join(source, "example.txt"), []byte("saved\n"), 0644))
+	item, err := worktree.SaveCheckpoint(t.Context(), source, t.TempDir(), "snapshot", nil)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(source, ".gitattributes"), []byte("*.txt -diff\n"), 0644))
+	expected, err := item.Handoff.CheckFork(t.Context(), source)
+	require.NoError(t, err)
+	manager := worktree.New(git.NewWithContext(t.Context(), source), &models.Config{})
+	dst := filepath.Join(t.TempDir(), "fork")
+	_, err = forkCheckpoint(t.Context(), manager, source, "attribute-fork", dst, item.Handoff, false, expected)
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(dst, "example.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "saved\n", string(data))
+	require.Empty(t, runTUITestGitOutput(t, dst, "diff", "--cached", "--name-only"))
+}
