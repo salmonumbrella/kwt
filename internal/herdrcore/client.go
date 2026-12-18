@@ -6,6 +6,7 @@ package herdrcore
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -432,6 +433,64 @@ func (c *Client) Read(ctx context.Context, address string, lines int) (*Read, er
 		return nil, fmt.Errorf("read Core terminal %s: %w", address, err)
 	}
 	return result, nil
+}
+
+// SendResult describes Core's observation after a guarded delivery.
+type SendResult struct {
+	Address string  `json:"address"`
+	Turn    uint64  `json:"turn"`
+	Status  *string `json:"status"`
+	Started *bool   `json:"started"`
+}
+
+// Send delivers one message only if Core still observes the requested status.
+func (c *Client) Send(ctx context.Context, address, expected, message string) (*SendResult, error) {
+	if !IsAddress(address) {
+		return nil, fmt.Errorf("a local Core terminal address is required")
+	}
+	if expected == "done" {
+		return nil, fmt.Errorf("--if done is not supported: Core's terminal.send guard accepts only idle (and working); kwt never sends unguarded")
+	}
+	if expected != "idle" {
+		return nil, fmt.Errorf("--if must be idle")
+	}
+	if message == "" || strings.ContainsFunc(message, unicode.IsControl) {
+		return nil, fmt.Errorf("message must be non-empty and contain no control characters")
+	}
+	var result SendResult
+	err := c.do(ctx, nil, func(s *session) error {
+		terminal, err := getManaged(ctx, s, address)
+		if err != nil {
+			return err
+		}
+		if ReservedContext(terminal.Context()) {
+			return fmt.Errorf("workspace terminals cannot receive kwt herdr send")
+		}
+		if err := terminal.checkLaunch(); err != nil {
+			return err
+		}
+		if terminal.State != "live" {
+			return fmt.Errorf("terminal is not live")
+		}
+		for _, child := range terminal.Records {
+			if child.State == "blocked" || (child.State == "waiting" && child.Kind == "permission") {
+				return fmt.Errorf("child record is blocked or waiting on permission; inspect the terminal before sending")
+			}
+		}
+		err = s.call(ctx, "terminal.send", map[string]string{"terminal": address, "text": message, "if": expected}, &result)
+		if err != nil {
+			if failure, ok := errors.AsType[*RPCError](err); ok {
+				return fmt.Errorf("Core rejected delivery (%s)", failure.Kind)
+			}
+			return fmt.Errorf("delivery may have occurred; inspect the terminal before retrying")
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	result.Address = address
+	return &result, nil
 }
 
 // Rename changes only a kwt-managed terminal's identifier label. Core's

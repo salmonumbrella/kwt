@@ -30,6 +30,9 @@ type FakeCore struct {
 	dropKill    atomic.Bool
 	killReply   string
 	dropRead    atomic.Bool
+	dropSend    atomic.Bool
+	sendReply   any
+	sendParams  []json.RawMessage
 	mu          sync.Mutex
 	socket      string
 	listener    net.Listener
@@ -264,7 +267,7 @@ func (f *FakeCore) serve(connection net.Conn) {
 			return
 		}
 		result, failure := f.handle(request.Method, request.Params)
-		if (request.Method == "terminal.kill" && f.dropKill.Load()) || (request.Method == "terminal.read" && f.dropRead.Load()) {
+		if (request.Method == "terminal.kill" && f.dropKill.Load()) || (request.Method == "terminal.read" && f.dropRead.Load()) || (request.Method == "terminal.send" && f.dropSend.Load()) {
 			return
 		}
 		reply := map[string]any{"jsonrpc": "2.0", "id": request.ID}
@@ -295,6 +298,9 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls[method]++
+	if method == "terminal.send" {
+		f.sendParams = append(f.sendParams, slices.Clone(raw))
+	}
 	if failure := f.failures[method]; failure != nil {
 		return nil, failure
 	}
@@ -367,6 +373,9 @@ func (f *FakeCore) handle(method string, raw json.RawMessage) (any, *RPCError) {
 			return nil, notFound
 		}
 		f.sent = append(f.sent, params.Text)
+		if f.sendReply != nil {
+			return f.sendReply, nil
+		}
 		return map[string]any{"turn": 0}, nil
 	case "terminal.label":
 		t := f.find(params.Terminal)

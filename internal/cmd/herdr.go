@@ -27,6 +27,7 @@ type herdrClient interface {
 	Watch(context.Context, bool, bool, func([]herdrcore.Terminal) error) error
 	Attach(context.Context, string) error
 	Read(context.Context, string, int) (*herdrcore.Read, error)
+	Send(context.Context, string, string, string) (*herdrcore.SendResult, error)
 	Kill(context.Context, string) error
 	Stop(context.Context, string) (*herdrcore.Terminal, bool, error)
 	Remove(context.Context, string) error
@@ -38,14 +39,15 @@ func init() { rootCmd.AddCommand(newHerdrCommand(herdrcore.NewClient())) }
 func newHerdrCommand(client herdrClient) *cobra.Command {
 	parent := &cobra.Command{
 		Use: "herdr", Short: "Manage Herdr Core terminals for long-running commands",
-		Long: `Run, list, read, attach to, stop, and rename local Herdr Core terminals.
-Listing can include terminals kwt did not start; read, attach, stop, rm, kill, and rename act only on kwt-managed terminals.
+		Long: `Run, list, read, send to, attach to, stop, and rename local Herdr Core terminals.
+Listing can include terminals kwt did not start; read, send, attach, stop, rm, kill, and rename act only on kwt-managed terminals.
 Requires hc (Herdr Core), separate from the older herdr multiplexer.
 Terminals outlive kwt. Finished commands retain Core's history by default.
 Workspace commands use workspace.backend; tmux remains the default.`,
 		Example: `  kwt herdr run -w feature/auth --id dev "npm run dev"
   kwt herdr list --all --json
   kwt herdr read t7 --lines 80
+  kwt herdr send t7 --if idle -- 'Review the parser tests'
   kwt herdr attach dev
   kwt herdr attach --pattern t7
   kwt herdr stop t7
@@ -53,8 +55,44 @@ Workspace commands use workspace.backend; tmux remains the default.`,
   kwt herdr kill dev
   kwt herdr rename t7 -- api`,
 	}
-	parent.AddCommand(newHerdrRunCommand(client), newHerdrListCommand(client), newHerdrReadCommand(client), newHerdrAttachCommand(client), newHerdrKillCommand(client), newHerdrRecordCommand(client, "stop"), newHerdrRecordCommand(client, "rm"), newHerdrRenameCommand(client), newHerdrHelperCommand())
+	parent.AddCommand(newHerdrRunCommand(client), newHerdrListCommand(client), newHerdrReadCommand(client), newHerdrSendCommand(client), newHerdrAttachCommand(client), newHerdrKillCommand(client), newHerdrRecordCommand(client, "stop"), newHerdrRecordCommand(client, "rm"), newHerdrRenameCommand(client), newHerdrHelperCommand())
 	return parent
+}
+
+func newHerdrSendCommand(client herdrClient) *cobra.Command {
+	var expected string
+	var asJSON bool
+	command := &cobra.Command{
+		Use: "send <address> --if idle -- <message>", Short: "Send a follow-up when an agent is idle",
+		Long: `Send a follow-up guarded by Core's terminal-level idle status.
+kwt refuses if a child record is blocked or waiting on permission, but child
+status can change after this check. Core's atomic guard does not cover child
+records, so a message may still reach a child permission prompt.`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) != 2 || cmd.ArgsLenAtDash() != 1 {
+				return fmt.Errorf("provide one address and one message after --")
+			}
+			return nil
+		},
+		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+			result, err := client.Send(commandContext(cmd), args[0], expected, args[1])
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				err = json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+			} else {
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Sent to Core terminal %s (turn %d); delivery does not confirm work started\n", result.Address, result.Turn)
+			}
+			if err != nil {
+				return fmt.Errorf("delivery succeeded, but displaying the result failed; inspect the terminal before retrying: %w", err)
+			}
+			return nil
+		}),
+	}
+	command.Flags().StringVar(&expected, "if", "", "Required expected agent status: idle")
+	command.Flags().BoolVar(&asJSON, "json", false, "Output JSON")
+	return command
 }
 
 func newHerdrReadCommand(client herdrClient) *cobra.Command {

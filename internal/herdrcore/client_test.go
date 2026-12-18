@@ -918,3 +918,127 @@ func TestGetManagedExact(t *testing.T) {
 		t.Errorf("get failure: %v", err)
 	}
 }
+
+func TestSendGuardedRPC(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, want string
+		lost             bool
+	}{
+		{name: "success"},
+		{name: "changed", kind: "status_mismatch", want: "status_mismatch"},
+		{name: "lost", lost: true, want: "inspect the terminal before retrying"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			terminal := Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true"}, Status: &Status{State: "idle"}, Records: map[string]Status{"child": {State: "idle"}}}
+			fake.Add(terminal)
+			fake.sendReply = map[string]any{"turn": 4, "status": "idle", "started": nil}
+			if tc.kind != "" {
+				fake.Fail("terminal.send", &RPCError{Kind: tc.kind, Message: "-secret"})
+			}
+			fake.dropSend.Store(tc.lost)
+			client, _ := standaloneClient(t, fake)
+			result, err := client.Send(t.Context(), "t7", "idle", "-secret")
+			fake.mu.Lock()
+			params := slices.Clone(fake.sendParams)
+			fake.mu.Unlock()
+			if len(params) != 1 {
+				t.Fatalf("send requests: %d", len(params))
+			}
+			var request map[string]any
+			if err := json.Unmarshal(params[0], &request); err != nil {
+				t.Fatal(err)
+			}
+			if request["terminal"] != "t7" || request["if"] != "idle" || request["text"] != "-secret" || request["force"] != nil || len(request) != 3 {
+				t.Fatalf("request: %#v", request)
+			}
+			if tc.want == "" {
+				if err != nil || result.Address != "t7" || result.Turn != 4 || result.Status == nil || *result.Status != "idle" || result.Started != nil {
+					t.Fatalf("result: %+v, %v", result, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "-secret") {
+				t.Fatalf("error: %v", err)
+			}
+		})
+	}
+}
+
+func TestSendRejectsUnsafeTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		terminal                   Terminal
+		address, expected, message string
+	}{
+		{"unmanaged", Terminal{State: "live"}, "t7", "idle", "hello"},
+		{"workspace", Terminal{State: "live", Labels: map[string]string{labelManaged: "true", labelContext: ContextWorkspace}}, "t7", "idle", "hello"},
+		{"protected", Terminal{State: "live", Labels: map[string]string{labelManaged: "true", labelContext: ContextProtectedWorkspace}}, "t7", "idle", "hello"},
+		{"pending", Terminal{State: "finished", Reason: "spawn_pending", Labels: map[string]string{labelManaged: "true"}}, "t7", "idle", "hello"},
+		{"finished", Terminal{State: "finished", Labels: map[string]string{labelManaged: "true"}}, "t7", "idle", "hello"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			tc.terminal.Address = "t7"
+			fake.Add(tc.terminal)
+			client, _ := standaloneClient(t, fake)
+			if _, err := client.Send(t.Context(), tc.address, tc.expected, tc.message); err == nil {
+				t.Fatal("expected refusal")
+			}
+			if fake.Calls("terminal.send") != 0 {
+				t.Fatal("sent to unsafe target")
+			}
+		})
+	}
+}
+
+func TestSendRejectsGuardBeforeConnecting(t *testing.T) {
+	for _, tc := range []struct{ name, address, guard, message string }{
+		{"missing guard", "t7", "", "secret"},
+		{"done", "t7", "done", "secret"},
+		{"working", "t7", "working", "secret"},
+		{"remote", "host/t7", "idle", "secret"},
+		{"empty message", "t7", "idle", ""},
+		{"control", "t7", "idle", "secret\x1b[1m"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &Client{connect: func(context.Context, []string) (*session, error) { t.Fatal("connected to Core"); return nil, nil }}
+			_, err := client.Send(t.Context(), tc.address, tc.guard, tc.message)
+			if err == nil || strings.Contains(err.Error(), "secret") {
+				t.Fatalf("error: %v", err)
+			}
+			if tc.guard == "done" && !strings.Contains(err.Error(), "--if done is not supported") {
+				t.Fatalf("error: %v", err)
+			}
+		})
+	}
+}
+
+func TestSendRejectsBlockedChild(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  Status
+		allowed bool
+	}{
+		{"blocked", Status{State: "blocked", Kind: "question"}, false},
+		{"permission kind", Status{State: "waiting", Kind: "permission"}, false},
+		{"waiting question", Status{State: "waiting", Kind: "question"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			fake.Add(Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true"}, Status: &Status{State: "idle"}, Records: map[string]Status{"other": {State: "idle"}, "child": tc.status}})
+			client, _ := standaloneClient(t, fake)
+			_, err := client.Send(t.Context(), "t7", "idle", "hello")
+			if tc.allowed {
+				if err != nil || fake.Calls("terminal.send") != 1 {
+					t.Fatalf("expected delivery, got %v with %d sends", err, fake.Calls("terminal.send"))
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "child") || !strings.Contains(err.Error(), "blocked") {
+				t.Fatalf("expected clear child refusal, got %v", err)
+			}
+			if fake.Calls("terminal.send") != 0 {
+				t.Fatal("sent despite blocked child")
+			}
+		})
+	}
+}
