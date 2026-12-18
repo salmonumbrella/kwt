@@ -125,9 +125,9 @@ func (m *Manager) addUnreviewedSource(
 	}()
 
 	previous, existed := state.Get(path)
-	creationToken, err := newRegistryCreationToken()
+	creationToken, err := randomHex16()
 	if err != nil {
-		return result, err
+		return result, fmt.Errorf("generate registry creation token: %w", err)
 	}
 	entry := &registry.WorktreeEntry{
 		Branch:                 branch,
@@ -261,10 +261,10 @@ func pathExists(path string) bool {
 	return err == nil
 }
 
-func newRegistryCreationToken() (string, error) {
+func randomHex16() (string, error) {
 	tokenBytes := make([]byte, 16)
 	if _, err := rand.Read(tokenBytes); err != nil {
-		return "", fmt.Errorf("generate registry creation token: %w", err)
+		return "", err
 	}
 	return hex.EncodeToString(tokenBytes), nil
 }

@@ -2,10 +2,9 @@ package worktree
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,9 +88,9 @@ func ReadTemporaryLease(path string) (TemporaryLease, error) {
 }
 
 func NewTemporaryLease(ctx context.Context, common, path, head string) (TemporaryLease, error) {
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		return TemporaryLease{}, err
+	runID, err := randomHex16()
+	if err != nil {
+		return TemporaryLease{}, fmt.Errorf("generate temporary run ID: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return TemporaryLease{}, err
@@ -100,6 +99,5 @@ func NewTemporaryLease(ctx context.Context, common, path, head string) (Temporar
 	if !ok {
 		return TemporaryLease{}, errors.New("runner identity is unavailable")
 	}
-	s := hex.EncodeToString(id[:])
-	return TemporaryLease{Version: 1, RunID: s, State: "creating", CommonDir: common, Path: path, Head: head, StartedAt: time.Now().UTC(), RunnerPID: int32(os.Getpid()), RunnerIdentity: identity}, nil
+	return TemporaryLease{Version: 1, RunID: runID, State: "creating", CommonDir: common, Path: path, Head: head, StartedAt: time.Now().UTC(), RunnerPID: int32(os.Getpid()), RunnerIdentity: identity}, nil
 }
