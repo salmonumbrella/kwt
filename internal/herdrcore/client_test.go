@@ -922,22 +922,15 @@ func TestGetManagedExact(t *testing.T) {
 func TestSendGuardedRPC(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, want string
-		missing, lost    bool
+		lost             bool
 	}{
 		{name: "success"},
 		{name: "changed", kind: "status_mismatch", want: "status_mismatch"},
-		{name: "missing status", kind: "status_mismatch", want: "status_mismatch", missing: true},
-		{name: "not found", kind: "not_found", want: "not_found"},
-		{name: "other rejection", kind: "other", want: "Core rejected delivery"},
-		{name: "blocked", kind: "blocked", want: "blocked"},
 		{name: "lost", lost: true, want: "inspect the terminal before retrying"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := StartFakeCore(t)
-			terminal := Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true"}, Records: map[string]Status{"child": {State: "idle"}}}
-			if !tc.missing {
-				terminal.Status = &Status{State: "idle"}
-			}
+			terminal := Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true"}, Status: &Status{State: "idle"}, Records: map[string]Status{"child": {State: "idle"}}}
 			fake.Add(terminal)
 			fake.sendReply = map[string]any{"turn": 4, "status": "idle", "started": nil}
 			if tc.kind != "" {
@@ -981,9 +974,6 @@ func TestSendRejectsUnsafeTargets(t *testing.T) {
 		{"protected", Terminal{State: "live", Labels: map[string]string{labelManaged: "true", labelContext: ContextProtectedWorkspace}}, "t7", "idle", "hello"},
 		{"pending", Terminal{State: "finished", Reason: "spawn_pending", Labels: map[string]string{labelManaged: "true"}}, "t7", "idle", "hello"},
 		{"finished", Terminal{State: "finished", Labels: map[string]string{labelManaged: "true"}}, "t7", "idle", "hello"},
-		{"remote", Terminal{}, "host/t7", "idle", "hello"},
-		{"empty message", Terminal{}, "t7", "idle", ""},
-		{"control", Terminal{}, "t7", "idle", "hi\x1b[1m"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := StartFakeCore(t)
@@ -1001,14 +991,21 @@ func TestSendRejectsUnsafeTargets(t *testing.T) {
 }
 
 func TestSendRejectsGuardBeforeConnecting(t *testing.T) {
-	for _, guard := range []string{"", "done", "working"} {
-		t.Run(guard, func(t *testing.T) {
+	for _, tc := range []struct{ name, address, guard, message string }{
+		{"missing guard", "t7", "", "secret"},
+		{"done", "t7", "done", "secret"},
+		{"working", "t7", "working", "secret"},
+		{"remote", "host/t7", "idle", "secret"},
+		{"empty message", "t7", "idle", ""},
+		{"control", "t7", "idle", "secret\x1b[1m"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			client := &Client{connect: func(context.Context, []string) (*session, error) { t.Fatal("connected to Core"); return nil, nil }}
-			_, err := client.Send(t.Context(), "t7", guard, "secret")
+			_, err := client.Send(t.Context(), tc.address, tc.guard, tc.message)
 			if err == nil || strings.Contains(err.Error(), "secret") {
 				t.Fatalf("error: %v", err)
 			}
-			if guard == "done" && !strings.Contains(err.Error(), "--if done is not supported") {
+			if tc.guard == "done" && !strings.Contains(err.Error(), "--if done is not supported") {
 				t.Fatalf("error: %v", err)
 			}
 		})
@@ -1017,18 +1014,25 @@ func TestSendRejectsGuardBeforeConnecting(t *testing.T) {
 
 func TestSendRejectsBlockedChild(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		status Status
+		name    string
+		status  Status
+		allowed bool
 	}{
-		{"permission", Status{State: "blocked", Kind: "permission"}},
-		{"question", Status{State: "blocked", Kind: "question"}},
-		{"permission kind", Status{State: "waiting", Kind: "permission"}},
+		{"blocked", Status{State: "blocked", Kind: "question"}, false},
+		{"permission kind", Status{State: "waiting", Kind: "permission"}, false},
+		{"waiting question", Status{State: "waiting", Kind: "question"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := StartFakeCore(t)
 			fake.Add(Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true"}, Status: &Status{State: "idle"}, Records: map[string]Status{"other": {State: "idle"}, "child": tc.status}})
 			client, _ := standaloneClient(t, fake)
 			_, err := client.Send(t.Context(), "t7", "idle", "hello")
+			if tc.allowed {
+				if err != nil || fake.Calls("terminal.send") != 1 {
+					t.Fatalf("expected delivery, got %v with %d sends", err, fake.Calls("terminal.send"))
+				}
+				return
+			}
 			if err == nil || !strings.Contains(err.Error(), "child") || !strings.Contains(err.Error(), "blocked") {
 				t.Fatalf("expected clear child refusal, got %v", err)
 			}

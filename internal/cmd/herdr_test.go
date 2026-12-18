@@ -36,9 +36,15 @@ type fakeHerdrClient struct {
 	readResult    *herdrcore.Read
 	readCalls     int
 	readLines     int
+	sendCalls     [][3]string
+	sendResult    *herdrcore.SendResult
 }
 
-func (f *fakeHerdrClient) Send(_ context.Context, address, _, _ string) (*herdrcore.SendResult, error) {
+func (f *fakeHerdrClient) Send(_ context.Context, address, expected, message string) (*herdrcore.SendResult, error) {
+	f.sendCalls = append(f.sendCalls, [3]string{address, expected, message})
+	if f.sendResult != nil {
+		return f.sendResult, f.err
+	}
 	return &herdrcore.SendResult{Address: address}, f.err
 }
 
@@ -594,36 +600,51 @@ func TestHerdrRecordOutputError(t *testing.T) {
 func TestHerdrSendArguments(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
 	for _, args := range [][]string{
-		{"send", "t7", "--", "hello"},
-		{"send", "t7", "--if", "working", "--", "hello"},
-		{"send", "t7", "--if", "done", "--", "hello"},
+		{"send", "t7", "--if", "idle"},
 		{"send", "t7", "--if", "idle", "hello"},
 		{"send", "t7", "t8", "--if", "idle", "--", "hello"},
 		{"send", "t7", "--if", "idle", "--", "hello", "extra"},
-		{"send", "t7", "--if", "idle", "--", "hello\nworld"},
 	} {
-		cmd := newHerdrCommand(herdrcore.NewClient())
+		fake := &fakeHerdrClient{}
+		cmd := newHerdrCommand(fake)
 		cmd.SetContext(t.Context())
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
 		cmd.SetArgs(args)
 		require.Error(t, cmd.Execute(), "%q", args)
+		assert.Empty(t, fake.sendCalls, "%q", args)
 	}
-	cmd := newHerdrCommand(&fakeHerdrClient{})
+	fake := &fakeHerdrClient{}
+	cmd := newHerdrCommand(fake)
+	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetContext(t.Context())
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	cmd.SetArgs([]string{"send", "t7", "--if", "idle", "--", "-hello"})
 	require.NoError(t, cmd.Execute())
+	assert.Equal(t, [][3]string{{"t7", "idle", "-hello"}}, fake.sendCalls)
 }
 
-func TestHerdrSendJSON(t *testing.T) {
+func TestHerdrSendOutput(t *testing.T) {
 	initCommandTestConfig(t, t.TempDir())
-	cmd := newHerdrCommand(&fakeHerdrClient{})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetContext(t.Context())
-	cmd.SetArgs([]string{"send", "t7", "--if", "idle", "--json", "--", "hello"})
-	require.NoError(t, cmd.Execute())
-	assert.JSONEq(t, `{"address":"t7","turn":0,"status":null,"started":null}`, out.String())
+	for _, jsonOutput := range []bool{false, true} {
+		t.Run(fmt.Sprintf("json=%t", jsonOutput), func(t *testing.T) {
+			status, started := "idle", true
+			cmd := newHerdrCommand(&fakeHerdrClient{sendResult: &herdrcore.SendResult{Address: "t7", Turn: 4, Status: &status, Started: &started}})
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetContext(t.Context())
+			args := []string{"send", "t7", "--if", "idle"}
+			if jsonOutput {
+				args = append(args, "--json")
+			}
+			cmd.SetArgs(append(args, "--", "hello"))
+			require.NoError(t, cmd.Execute())
+			if jsonOutput {
+				assert.JSONEq(t, `{"address":"t7","turn":4,"status":"idle","started":true}`, out.String())
+			} else {
+				assert.Equal(t, "Sent to Core terminal t7 (turn 4); delivery does not confirm work started\n", out.String())
+			}
+		})
+	}
 }
 
 type sendFailWriter struct{ err error }
