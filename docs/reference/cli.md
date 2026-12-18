@@ -667,7 +667,7 @@ named `carry` at that base in a fresh, unreviewed worktree. It skips setup and
 leaves the edits unstaged. New files have intent-to-add index entries so they
 remain visible to later exports. Review the checkout
 before starting a session. Existing checkouts keep their edits. If the import
-fails after acquiring a checkout, kwt preserves it. Inspect it, then discard it with
+fails after acquiring a checkout, kwt removes it and its branch if they are unchanged. If cleanup cannot prove they are safe to remove, kwt preserves them. Inspect the checkout, then discard it with
 `kwt remove -f -b --force-delete-branch PATH` before retrying. Applied edits are
 verified against the saved delta before import succeeds.
 
@@ -707,11 +707,14 @@ starting a session; opening does not run setup. Store
 files whose privacy cannot be verified are also unreviewed. A private file
 placed in the store by hand can claim local provenance, so protect the store.
 
-Local means kwt has not recorded remote provenance for the checkout; it does
-not vouch for the base commit's origin. Older registry entries acknowledged
-before origin tracking cannot be distinguished from local checkouts. On a
-failure after acquisition, kwt preserves the checkout for inspection and prints
-a command to remove it and its branch. The project and base requirements under
+Local means the primary checkout has no registry entry and no recorded PR protection; it does
+not vouch for the base commit's origin. Linked checkouts and registered primary
+checkouts have unknown or remote provenance and are treated as unreviewed. Older
+registry entries acknowledged before origin tracking cannot be distinguished from local checkouts. On a
+failure after acquisition, kwt removes an unchanged owned checkout and branch.
+If cleanup cannot prove they are safe to remove, kwt preserves them and prints
+a command to remove them after inspection. The tracked delta is verified before
+setup; setup commands can subsequently change it. The project and base requirements under
 `kwt handoff` apply; local-identity checkpoints follow the rule below.
 
 Save runs its Git commands with a minimal environment, including the registration and status inspections before and after capture. A clean filter that needs another environment variable runs without it. `kwt changes` and other status callers retain their normal environment. This restriction is not a sandbox.

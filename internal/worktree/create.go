@@ -36,7 +36,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (shared.Create
 		return shared.CreateResult{}, err
 	}
 	opts.Path = path
-	if opts.LocalBase != "" && (opts.HandoffBase != "" || opts.Source != "" || !opts.NewBranch) {
+	if opts.LocalBase != "" && (opts.HandoffBase != "" || opts.Source != "" || !opts.NewBranch || len(opts.Takes) > 0) {
 		return shared.CreateResult{}, errors.New("local base requires a fresh local branch")
 	}
 	if opts.HandoffBase != "" {
@@ -132,14 +132,13 @@ func createShared(ctx context.Context, g *git.Git, cfg *models.Config, opts Crea
 		if createErr == nil || errors.Is(createErr, shared.ErrIdentityUnavailable) || (result.Path == "" && result.OwnedBranch == "") {
 			return createErr
 		}
-		// A checkout may already be writable by another process, even while
-		// creation is failing. Kit's rollback policies force-remove it.
-		if opts.PreserveOnError {
-			return createErr
-		}
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_, cleanupErr := scope.Rollback(cleanupCtx, result, managed.RollbackFreshOwned)
+		policy := managed.RollbackFreshOwned
+		if opts.PreserveOnError {
+			policy = managed.RollbackUnchanged
+		}
+		_, cleanupErr := scope.Rollback(cleanupCtx, result, policy)
 		if cleanupErr != nil {
 			return errors.Join(createErr, fmt.Errorf("failed to remove incomplete worktree: %w", cleanupErr))
 		}

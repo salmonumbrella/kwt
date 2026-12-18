@@ -9,7 +9,9 @@ import (
 	"go.kenn.io/kit/safefileio"
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
+	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/registry"
+	"go.kenn.io/kwt/internal/utils"
 	"go.kenn.io/kwt/internal/worktree"
 )
 
@@ -53,7 +55,8 @@ func newCheckpointCommand() *cobra.Command {
 			return err
 		}
 		reg, regErr := registry.New()
-		local := regErr == nil && !reg.HasRemoteOrigin(root) && rejectProtectedWorkspaceOpen(ctx, root, observed.Worktree.Generation) == nil
+		primary, primaryErr := git.NewOffline(ctx, root, nil).GetMainRepositoryPath()
+		local := regErr == nil && primaryErr == nil && utils.CanonicalPath(root) == utils.CanonicalPath(primary) && !reg.CheckpointOriginUntrusted(root) && rejectProtectedWorkspaceOpen(ctx, root, observed.Worktree.Generation) == nil
 		item, err := worktree.SaveCheckpoint(ctx, root, dir, label, func() error {
 			_, err := inspector.Inspect(ctx, kwt.InspectionRequest{Path: root, ExpectedGeneration: observed.Worktree.Generation})
 			return err

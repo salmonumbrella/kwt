@@ -88,6 +88,7 @@ func TestCheckpointSubprocess(t *testing.T) {
 	destinations := t.TempDir()
 	out, diag, err := runInventoryCommand(t, binary, home, root, "add", "-b", "checkpoint-fork", filepath.Join(destinations, "fork"), "--checkpoint", result.ID, "--no-launch")
 	require.NoError(t, err, "%s %s", out, diag)
+	require.Contains(t, string(out), "1 untracked file(s) were not saved")
 	listing := runTUITestGitOutput(t, root, "worktree", "list", "--porcelain")
 	var fork string
 	for _, record := range strings.Split(listing, "\n\n") {
@@ -419,4 +420,20 @@ func TestCheckpointConcurrentSameBranchKeepsWinner(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "saved\n", string(content))
 	require.True(t, tuiTestBranchExists(t, source, "same-fork"))
+}
+
+func TestCheckpointForkChecksRestoredPathsWithoutPriorCheck(t *testing.T) {
+	source, _ := handoffFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0600))
+	item, err := worktree.SaveCheckpoint(t.Context(), source, t.TempDir(), "saved", nil, true)
+	require.NoError(t, err)
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	cfg.RepositorySettings = []models.RepositorySetting{{Repository: "**", CopyFiles: []string{"README.md"}}}
+	manager := worktree.New(git.NewWithContext(t.Context(), source), cfg)
+	created, err := createCheckpointFork(t.Context(), manager, source, "overlap", filepath.Join(t.TempDir(), "fork"), item.Handoff)
+	require.ErrorContains(t, err, "conflicts with restored path")
+	data, readErr := os.ReadFile(filepath.Join(created.Path, "README.md"))
+	require.NoError(t, readErr)
+	require.Equal(t, "saved\n", string(data))
 }

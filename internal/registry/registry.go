@@ -773,6 +773,12 @@ func (r *Registry) Get(path string) (*WorktreeEntry, bool) {
 	return &copied, true
 }
 
+// CheckpointOriginUntrusted treats legacy entries with no recorded origin as unknown.
+func (r *Registry) CheckpointOriginUntrusted(path string) bool {
+	_, ok := r.Get(path)
+	return ok
+}
+
 // HasRemoteOrigin reports whether this checkout has held unreviewed content.
 func (r *Registry) HasRemoteOrigin(path string) bool {
 	entry, ok := r.Get(path)

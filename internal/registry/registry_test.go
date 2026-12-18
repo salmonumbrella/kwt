@@ -1133,3 +1133,11 @@ func TestRemoteOriginSurvivesAcknowledgement(t *testing.T) {
 	require.NoError(t, r.AcknowledgeRemoteSource(legacy))
 	require.True(t, r.HasRemoteOrigin(legacy))
 }
+
+// A reviewed entry written before origin tracking has unknown provenance.
+func TestLegacyReviewedOriginIsUnknown(t *testing.T) {
+	r := &Registry{entries: make(map[string]*WorktreeEntry), path: filepath.Join(t.TempDir(), "registry.json")}
+	path := "/worktrees/legacy-reviewed"
+	require.NoError(t, r.Register(&WorktreeEntry{Path: path}))
+	require.True(t, r.CheckpointOriginUntrusted(path))
+}

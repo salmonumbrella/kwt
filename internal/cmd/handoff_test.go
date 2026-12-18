@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -74,7 +75,7 @@ func TestHandoffLinkedSourcePublishesOnlyAfterImport(t *testing.T) {
 	require.Contains(t, out, "warning: simulated publish failure")
 }
 
-func TestHandoffApplyFailureRollsBack(t *testing.T) {
+func TestHandoffApplyFailurePreservesConflictingFiles(t *testing.T) {
 	resetFleetCommandDeps(t)
 	var calls int
 	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) { calls++ }
@@ -218,13 +219,12 @@ func TestHandoffInterrupted(t *testing.T) {
 	cancel()
 	err = installHandoff(ctx, source, created, bundle)
 	require.ErrorIs(t, err, context.Canceled)
-	require.DirExists(t, created.Path)
-	require.True(t, tuiTestBranchExists(t, source, "cancelled"))
-	require.ErrorContains(t, err, "kwt remove -f -b --force-delete-branch")
+	require.NoDirExists(t, created.Path)
+	require.False(t, tuiTestBranchExists(t, source, "cancelled"))
 	reg, err := registry.New()
 	require.NoError(t, err)
 	_, ok := reg.Get(created.Path)
-	require.True(t, ok)
+	require.False(t, ok)
 }
 
 func TestHandoffDryRunSkipsIndexHooks(t *testing.T) {
@@ -392,4 +392,41 @@ func TestHandoffCreateErrorReportsPreservedBranch(t *testing.T) {
 	err := handoffCreateError(shared.CreateResult{OwnedBranch: "stranded"}, errors.New("creation failed"))
 	require.ErrorContains(t, err, "stranded")
 	require.ErrorContains(t, err, "git branch -D")
+}
+
+func TestCheckpointReservationWaitsForSlowHolder(t *testing.T) {
+	start := time.Now()
+	err := retryCheckpointReservation(t.Context(), func() error {
+		if time.Since(start) < 5200*time.Millisecond {
+			return shared.ErrCreationInProgress
+		}
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+func TestHandoffIncompleteIsolatedCreationPreservesUnverifiedCheckout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX git wrapper")
+	}
+	source, file := handoffFixture(t)
+	runTUITestGit(t, source, "rm", "README.md")
+	_, err := handoffCLI(t, "export", file)
+	require.NoError(t, err)
+	bundle, err := worktree.ReadHandoff(t.Context(), source, file)
+	require.NoError(t, err)
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	gitPath, err := exec.LookPath("git")
+	require.NoError(t, err)
+	wrapper := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\ncase \" $* \" in\n *\" reset --hard HEAD \"*) exit 1 ;;\nesac\nexec %q \"$@\"\n", gitPath)
+	require.NoError(t, os.WriteFile(filepath.Join(wrapper, "git"), []byte(script), 0700))
+	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dest := filepath.Join(t.TempDir(), "fork")
+	_, err = createHandoff(t.Context(), worktree.New(git.NewWithContext(t.Context(), source), cfg), source, "clean-failure", dest, bundle)
+	require.Error(t, err)
+	require.DirExists(t, dest)
+	require.True(t, tuiTestBranchExists(t, source, "clean-failure"))
+	require.ErrorContains(t, err, "kwt remove")
 }

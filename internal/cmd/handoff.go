@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	managed "go.kenn.io/kit/git/managed"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -130,6 +132,12 @@ func createHandoff(ctx context.Context, manager *worktree.Manager, root, branch,
 }
 
 func createCheckpointFork(ctx context.Context, manager *worktree.Manager, root, branch, path string, b *worktree.Handoff) (shared.CreateResult, error) {
+	// Keep derived paths local to this fork, including for concurrent callers.
+	copy := *b
+	b = &copy
+	if err := b.Check(ctx, root); err != nil {
+		return shared.CreateResult{}, err
+	}
 	if !b.Local {
 		return createHandoff(ctx, manager, root, branch, path, b)
 	}
@@ -147,7 +155,7 @@ func createCheckpointFork(ctx context.Context, manager *worktree.Manager, root, 
 		return created, err
 	}
 	if err := manager.RunCheckpointSetup(ctx, branch, created.Path, b.RestoredPaths()); err != nil {
-		return created, handoffCreateError(created, err)
+		return created, rollbackHandoff(ctx, created, err)
 	}
 	return created, nil
 }
@@ -166,15 +174,12 @@ func installHandoff(ctx context.Context, root string, created shared.CreateResul
 		})
 	})
 	if err != nil {
-		return handoffCreateError(created, fmt.Errorf("handoff import at %s failed: %w", created.Path, err))
+		return rollbackHandoff(ctx, created, fmt.Errorf("handoff import at %s failed: %w", created.Path, err))
 	}
 	return nil
 }
 
 func retryCheckpointReservation(ctx context.Context, operation func() error) error {
-	// A hook may re-enter creation while holding the reservation, so do not wait indefinitely.
-	deadline := time.NewTimer(5 * time.Second)
-	defer deadline.Stop()
 	for {
 		err := operation()
 		if !errors.Is(err, shared.ErrCreationInProgress) {
@@ -183,11 +188,26 @@ func retryCheckpointReservation(ctx context.Context, operation func() error) err
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-deadline.C:
-			return err
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+}
+
+// Cleanup must outlive a canceled import, but never remove changed artifacts.
+func rollbackHandoff(ctx context.Context, created shared.CreateResult, cause error) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, err := created.Rollback(cleanup, managed.RollbackUnchanged); err != nil {
+		return handoffCreateError(created, errors.Join(cause, err))
+	}
+	reg, err := registry.New()
+	if err == nil {
+		_, err = reg.UnregisterIfGeneration(created.Path, created.IdentityValue)
+	}
+	if err != nil {
+		return errors.Join(cause, fmt.Errorf("worktree removed, but registry cleanup failed: %w", err))
+	}
+	return cause
 }
 
 func handoffCreateError(created shared.CreateResult, err error) error {

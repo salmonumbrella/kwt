@@ -110,8 +110,11 @@ func validateHandoffHeader(line []byte, b *Handoff) error {
 	if json.Unmarshal(line, b) != nil {
 		return errors.New("invalid handoff manifest")
 	}
-	if b.Version != 1 {
+	if b.Version != 1 && b.Version != 2 {
 		return fmt.Errorf("unsupported handoff version %d", b.Version)
+	}
+	if b.Version == 1 && b.Local {
+		return errors.New("local provenance requires handoff version 2")
 	}
 	if b.Size <= 0 || b.Size > maxHandoffPatch {
 		return errors.New("invalid handoff patch length")

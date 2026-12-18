@@ -208,15 +208,15 @@ func TestCheckpointRoundTrip(t *testing.T) {
 
 func TestCheckpointBundleVersion(t *testing.T) {
 	repo, dir := checkpointFixture(t)
-	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "draft", nil)
+	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "draft", nil, true)
 	require.NoError(t, err)
 	f, err := os.Open(item.Path)
 	require.NoError(t, err)
 	b, err := readBundle(f)
 	require.NoError(t, f.Close())
 	require.NoError(t, err)
-	require.Equal(t, 1, b.Version)
-	b.Version = 2
+	require.Equal(t, 2, b.Version)
+	b.Version = 3
 	legacy := filepath.Join(dir, "legacy")
 	require.NoError(t, b.write(legacy))
 	_, err = ReadHandoff(t.Context(), repo.Path, legacy)

@@ -88,6 +88,11 @@ func TestTakeInvalid(t *testing.T) {
 	_, err := m.Create(t.Context(), opts)
 	require.ErrorContains(t, err, "missing")
 	opts.Takes = []string{":README.md"}
+	opts.LocalBase = "HEAD"
+	_, err = m.Create(t.Context(), opts)
+	require.ErrorContains(t, err, "local base")
+	opts.LocalBase = ""
+	opts.Takes = []string{":README.md"}
 	opts.NewBranch = false
 	_, err = m.Create(t.Context(), opts)
 	require.ErrorContains(t, err, "--take")

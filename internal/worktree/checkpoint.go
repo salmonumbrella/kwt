@@ -62,6 +62,9 @@ func saveCheckpointLocal(ctx context.Context, root, dir, label string, verify fu
 		}
 	}
 	b.Label, b.Untracked, b.Local = label, len(omitted), local
+	if local {
+		b.Version = 2
+	}
 	f, err := safefileio.CreatePrivateTemp(dir, "save-*.tmp")
 	if err != nil {
 		return nil, err

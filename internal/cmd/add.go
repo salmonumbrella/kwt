@@ -400,10 +400,18 @@ func runAdd(cmd *cobra.Command, args []string) error {
 
 			printAddResult(os.Stdout, branch, expiresAt)
 			if cp != nil {
-				fmt.Fprintf(os.Stdout, "Restored unstaged edits in %s.\n", worktreePath)
+				fmt.Fprintf(os.Stdout, "Restored unstaged tracked edits in %s.", worktreePath)
+				if cp.Untracked > 0 {
+					fmt.Fprintf(os.Stdout, " %d untracked file(s) were not saved.", cp.Untracked)
+				}
+				fmt.Fprintln(os.Stdout)
 			}
 			if unreviewedSource {
-				_, _ = fmt.Fprintln(os.Stdout, existingBranchReviewMessage())
+				if cp != nil {
+					_, _ = fmt.Fprintln(os.Stdout, "Review this checkpoint worktree before opening it; setup and launch were skipped.")
+				} else {
+					_, _ = fmt.Fprintln(os.Stdout, existingBranchReviewMessage())
+				}
 			}
 			publishFleetBestEffortForCommand(cmd, ctx.Config)
 			if launch {

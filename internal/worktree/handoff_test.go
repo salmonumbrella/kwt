@@ -209,7 +209,7 @@ func TestHandoffVersionDiagnostic(t *testing.T) {
 	require.NoError(t, repo.run("rm", "README.md"))
 	b, _, err := ExportHandoff(t.Context(), repo.Path, filepath.Join(t.TempDir(), "bundle"))
 	require.NoError(t, err)
-	b.Version = 2
+	b.Version = 3
 	file := filepath.Join(t.TempDir(), "new")
 	require.NoError(t, b.write(file))
 	_, err = ReadHandoff(t.Context(), repo.Path, file)
