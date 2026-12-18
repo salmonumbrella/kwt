@@ -1848,7 +1848,11 @@ JSON returns `address`, `key`, and `outcome`: `stopped`, `exited`,
 `still_working`, or `unknown`. A lost response leaves the outcome unknown;
 inspect the terminal before retrying. Pending launches, workspace terminals,
 unmanaged terminals, and remote addresses are refused.
+If the agent reports `done`, attach to the terminal to send a correction:
+guarded `send` cannot send it because Core has no `done` guard (see the
+[send limitation](#herdr-send)).
 
+<a id="herdr-send"></a>
 `send` submits one literal message and Enter to a live, kwt-managed standalone
 terminal at an exact local address, only if Core still observes the requested
 agent status. `--if idle` is required. Only `idle` is accepted today: Core's
