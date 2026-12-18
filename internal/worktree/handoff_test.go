@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -260,4 +261,69 @@ func TestHandoffPatchThroughSymlink(t *testing.T) {
 	_, err = ReadHandoff(t.Context(), repo.Path, file)
 	require.Error(t, err)
 	require.NoFileExists(t, filepath.Join(outside, "escaped"))
+}
+
+func TestHandoffValidatedApplyRejectsFileDirectoryReplacement(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reverse=%v", reverse), func(t *testing.T) {
+			repo := NewTestRepository(t)
+			require.NoError(t, repo.run("remote", "add", "origin", "https://github.com/org/handoff.git"))
+			base, replacement := "node", "node/child"
+			if reverse {
+				base, replacement = replacement, base
+			}
+			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(repo.Path, base)), 0755))
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Path, base), []byte("base\n"), 0644))
+			require.NoError(t, repo.run("add", base))
+			require.NoError(t, repo.run("commit", "-m", "base"))
+			require.NoError(t, repo.run("rm", base))
+			if reverse {
+				err := os.Remove(filepath.Join(repo.Path, "node"))
+				if !os.IsNotExist(err) {
+					require.NoError(t, err)
+				}
+			}
+			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(repo.Path, replacement)), 0755))
+			require.NoError(t, os.WriteFile(filepath.Join(repo.Path, replacement), []byte("replacement\n"), 0644))
+			require.NoError(t, repo.run("add", replacement))
+			bundle := filepath.Join(t.TempDir(), "bundle")
+			_, _, err := ExportHandoff(t.Context(), repo.Path, bundle)
+			require.NoError(t, err)
+			b, err := ReadHandoff(t.Context(), repo.Path, bundle)
+			require.NoError(t, err)
+			dst := filepath.Join(t.TempDir(), "fork")
+			require.NoError(t, repo.run("worktree", "add", "-b", "destination", dst))
+			err = b.Apply(t.Context(), dst)
+			require.ErrorContains(t, err, "file/directory")
+			data, err := os.ReadFile(filepath.Join(dst, base))
+			require.NoError(t, err)
+			require.Equal(t, "base\n", string(data))
+			g := git.NewWithContext(t.Context(), dst)
+			staged, err := g.RunCommand("diff", "--cached", "--name-only")
+			require.NoError(t, err)
+			require.Empty(t, staged)
+		})
+	}
+}
+
+func TestHandoffValidatedApplyExecutableWithFilemodeFalse(t *testing.T) {
+	repo := NewTestRepository(t)
+	require.NoError(t, repo.run("remote", "add", "origin", "https://github.com/org/handoff.git"))
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "script"), []byte("#!/bin/sh\n"), 0755))
+	// Windows files carry no executable bit, so record it in the index.
+	require.NoError(t, repo.run("add", "--chmod=+x", "script"))
+	bundle := filepath.Join(t.TempDir(), "bundle")
+	_, _, err := ExportHandoff(t.Context(), repo.Path, bundle)
+	require.NoError(t, err)
+	b, err := ReadHandoff(t.Context(), repo.Path, bundle)
+	require.NoError(t, err)
+	dst := filepath.Join(t.TempDir(), "fork")
+	require.NoError(t, repo.run("worktree", "add", "-b", "destination", dst))
+	require.NoError(t, repo.run("config", "core.filemode", "false"))
+	require.NoError(t, b.Apply(t.Context(), dst))
+	g := git.NewWithContext(t.Context(), dst)
+	entry, err := g.RunCommand("ls-files", "--stage", "script")
+	require.NoError(t, err)
+	require.Contains(t, entry, "100755 ")
+	require.NoError(t, b.Verify(t.Context(), dst, b.expected))
 }

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -471,29 +472,85 @@ func (b *Handoff) Apply(ctx context.Context, dir string) error {
 	if err := checkHandoffPaths(b.expected.raw); err != nil {
 		return err
 	}
-	var added []string
-	for rest := b.expected.raw; len(rest) > 0; {
-		meta, tail, _ := bytes.Cut(rest, []byte{0})
-		name, next, _ := bytes.Cut(tail, []byte{0})
-		fields := strings.Fields(strings.TrimPrefix(string(meta), ":"))
-		if fields[4] == "A" {
-			added = append(added, string(name))
-		}
-		rest = next
+	added, executable := handoffAdditions(b.expected.raw)
+	if err := checkHandoffReplacements(ctx, g, slices.Concat(added, executable)); err != nil {
+		return err
 	}
 	// Git 2.45's apply --intent-to-add also changes tracked index entries.
 	// Apply to the worktree first, then mark only validated additions as intent.
 	if err := b.apply(g, nil); err != nil {
 		return err
 	}
-	for start := 0; start < len(added); {
+	if err := markHandoffAdditions(ctx, g, added); err != nil {
+		return err
+	}
+	// The saved mode decides, since core.filemode=false ignores the file's bit.
+	return markHandoffAdditions(ctx, g, executable, "--chmod=+x")
+}
+
+// handoffAdditions splits validated additions by their saved executable bit.
+func handoffAdditions(raw []byte) (added, executable []string) {
+	for rest := raw; len(rest) > 0; {
+		meta, tail, _ := bytes.Cut(rest, []byte{0})
+		name, next, _ := bytes.Cut(tail, []byte{0})
+		fields := strings.Fields(strings.TrimPrefix(string(meta), ":"))
+		switch {
+		case fields[4] != "A":
+		case fields[1] == "100755":
+			executable = append(executable, string(name))
+		default:
+			added = append(added, string(name))
+		}
+		rest = next
+	}
+	return added, executable
+}
+
+// checkHandoffReplacements refuses additions that would displace a tracked
+// ancestor or descendant: git add -N would stage that entry's deletion.
+func checkHandoffReplacements(ctx context.Context, g *git.Git, added []string) error {
+	if len(added) == 0 {
+		return nil
+	}
+	indexed, err := handoffOutput(ctx, g, nil, nil, "ls-files", "-z")
+	if err != nil {
+		return handoffCommandError(ctx, err, "cannot inspect handoff index")
+	}
+	files, dirs := map[string]bool{}, map[string]bool{}
+	for name := range strings.SplitSeq(string(indexed), "\x00") {
+		if name == "" {
+			continue
+		}
+		files[name] = true
+		for dir := path.Dir(name); dir != "." && !dirs[dir]; dir = path.Dir(dir) {
+			dirs[dir] = true
+		}
+	}
+	for _, name := range added {
+		if dirs[name] {
+			return errHandoffReplacement
+		}
+		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+			if files[dir] {
+				return errHandoffReplacement
+			}
+		}
+	}
+	return nil
+}
+
+var errHandoffReplacement = errors.New("handoff cannot restore file/directory replacements as unstaged edits")
+
+// markHandoffAdditions records paths as intent-to-add in bounded batches.
+func markHandoffAdditions(ctx context.Context, g *git.Git, paths []string, extra ...string) error {
+	for start := 0; start < len(paths); {
 		end, size := start, 0
-		for end < len(added) && (end == start || (end-start < 128 && size+len(added[end])+1 <= 12000)) {
-			size += len(added[end]) + 1
+		for end < len(paths) && (end == start || (end-start < 128 && size+len(paths[end])+1 <= 12000)) {
+			size += len(paths[end]) + 1
 			end++
 		}
-		args := []string{"--literal-pathspecs", "add", "--intent-to-add", "--force", "--"}
-		args = append(args, added[start:end]...)
+		args := append([]string{"--literal-pathspecs", "add", "--intent-to-add", "--force"}, extra...)
+		args = append(append(args, "--"), paths[start:end]...)
 		if err := g.RunWithStreams(nil, io.Discard, nil, args...); err != nil {
 			return handoffCommandError(ctx, err, "cannot mark checkpoint additions")
 		}
