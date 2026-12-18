@@ -141,7 +141,7 @@ func newCheckpointCommand() *cobra.Command {
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Dropped checkpoint %s.\n", args[0])
 		return err
 	}}
-	cmd.AddCommand(save, list, show, drop)
+	cmd.AddCommand(save, list, show, drop, newCheckpointApplyCommand(&jsonOutput))
 	return cmd
 }
 func printCheckpoint(cmd *cobra.Command, item worktree.Checkpoint) {

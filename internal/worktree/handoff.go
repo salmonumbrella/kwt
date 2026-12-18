@@ -38,6 +38,9 @@ type Handoff struct {
 	expected  *CheckpointDelta
 }
 
+// Digest identifies the verified checkpoint bytes.
+func (b *Handoff) Digest() string { return hex.EncodeToString(b.digest[:]) }
+
 func handoffProject(g *git.Git) (string, error) {
 	info, err := RepositoryInfoFromGit(g)
 	if err != nil {
@@ -145,10 +148,14 @@ func (b *patchBuffer) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
-func handoffDiff(ctx context.Context, g *git.Git, base string) ([]byte, error) {
+func handoffDiff(ctx context.Context, g *git.Git, base, target string, env map[string]string) ([]byte, error) {
 	args := []string{"-c", "core.quotePath=true", "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules=none"}
 	var dst patchBuffer
-	if err := g.RunToWriterWithEnvironment(&dst, nil, append(args, base, "--")...); err != nil {
+	args = append(args, base)
+	if target != "" {
+		args = append(args, target)
+	}
+	if err := g.RunToWriterWithEnvironment(&dst, env, append(args, "--")...); err != nil {
 		return nil, handoffCommandError(ctx, err, "cannot generate handoff patch")
 	}
 	return dst.buf.Bytes(), nil
@@ -206,7 +213,7 @@ func captureHandoff(ctx context.Context, root string) (*Handoff, []string, error
 	if err := checkHandoffPaths(raw); err != nil {
 		return nil, nil, err
 	}
-	b.patch, err = handoffDiff(ctx, g, b.Base)
+	b.patch, err = handoffDiff(ctx, g, b.Base, "", nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -510,6 +517,9 @@ func errContext(err error) error {
 
 // Apply writes unstaged changes only after the caller verifies the checkout.
 func (b *Handoff) Apply(ctx context.Context, dir string) error {
+	if len(b.patch) == 0 {
+		return ctx.Err()
+	}
 	g := git.NewOffline(ctx, dir, nil)
 	if b.expected == nil {
 		return b.apply(g, nil, "--intent-to-add")

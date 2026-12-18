@@ -688,6 +688,58 @@ publish the bundle path, patch content, or omitted untracked file names.
 
 `kwt checkpoint list` lists checkpoints newest first, `kwt checkpoint show ID` checks whether the current checkout can use one (and also shows metadata outside a checkout), and `kwt checkpoint drop ID` deletes it. Times are file modification times, so copying a file can change its displayed time. An interrupted save can leave a `save-*.tmp` file in the store; it can be deleted by hand.
 
+To try saved edits against a different local commit, run:
+
+```sh
+kwt checkpoint apply ID --onto main --check --json
+kwt checkpoint apply ID --onto main --new-branch try-fix --expect-target TARGET --expect-digest DIGEST
+```
+
+The check requires Git 2.45 or newer and returns `clean`, `conflicted`, or
+`unable` with exit status zero. JSON includes `id`, `status`, `digest`, `base`,
+and `untracked` (the number of omitted untracked files), plus `target`, `tree`
+(the checkpoint tree), and `result` (the clean merge tree) when available.
+Clean results include `changed_paths`, the number of paths in the delta.
+Conflicts include paths and Git's diagnostic messages, and an unable result has `reason` and
+`message`. Reason codes are `unsupported_git`, `checkpoint_unusable`,
+`target_unavailable`, `unsupported_merge_config`,
+`unsupported_merge_attributes`, and `merge_failed`. Objects must already be
+local; the check does not fetch or change refs, worktrees, the index, or the
+repository's objects.
+
+If any conflict path is not UTF-8, every path in `conflicts` uses a Go-quoted
+string with byte escapes, and JSON sets `conflict_path_encoding` to `go-quoted`.
+Otherwise conflict paths are ordinary UTF-8 strings.
+
+Use the check's target and digest as the expectations in the second command.
+They pin the target and checkpoint, while the merge is recomputed. A clean
+result creates a fresh worktree with unstaged edits, or an unchanged worktree
+when the target already contains the edits; the existing
+target and its checkout are unchanged. The new worktree is unreviewed and
+setup does not run. Review it and run any setup yourself; `kwt open` lets you
+acknowledge and open it but does not run setup.
+Both the check and creation report the number of untracked files omitted from
+the checkpoint; creation JSON includes this count as `untracked`.
+Creation also reports `changed_paths`; text output says when there are no edits
+to apply.
+
+The preview uses `git merge-tree` and the target commit's attributes. It
+refuses paths the checkpoint changed or the target added whose effective merge
+attributes differ because of user attribute files, and named drivers other than
+Git's built-ins. It refuses any
+`merge.<name>.*` or `merge.renormalize` configuration. It carries
+`merge.default`, `merge.renames`, `diff.renames`, `merge.directoryRenames`,
+`merge.renameLimit`, `diff.renameLimit`, `merge.conflictStyle`, and
+`diff.algorithm` into the merge. This is not the `git merge` porcelain; other
+settings or future Git versions may behave differently.
+If a target attribute file needed for a changed path is missing locally, the
+preview returns `unable` instead of treating that file as absent.
+
+If creation fails after it starts, kwt rolls it back when it can establish
+ownership and unchanged state. Otherwise it keeps what remains and prints
+inspection and removal instructions. An error releasing the project guard
+after successful creation can still be reported after the worktree exists.
+
 To start independent agents from the same saved edits, use a new branch for
 each fork:
 

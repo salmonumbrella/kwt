@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -17,10 +18,12 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	kwt "go.kenn.io/kwt"
 	"go.kenn.io/kwt/internal/config"
 	"go.kenn.io/kwt/internal/git"
+	"go.kenn.io/kwt/internal/registry"
 	"go.kenn.io/kwt/internal/worktree"
 	"go.kenn.io/kwt/pkg/models"
 	shared "go.kenn.io/kwt/worktree"
@@ -600,7 +603,7 @@ func TestCheckpointForkPreservesExistingDestinationAndCanceledFork(t *testing.T)
 	canceledDst := filepath.Join(t.TempDir(), "canceled")
 	_, err = forkCheckpoint(ctx, manager, source, "canceled-fork", canceledDst, item.Handoff, true, expected)
 	require.Error(t, err)
-	require.NoDirExists(t, canceledDst)
+	require.NoDirExists(t, canceledDst, "%v", err)
 	require.False(t, tuiTestBranchExists(t, source, "canceled-fork"))
 	if runtime.GOOS == "windows" {
 		return // The setup synchronization below uses a POSIX shell.
@@ -628,7 +631,7 @@ func TestCheckpointForkPreservesExistingDestinationAndCanceledFork(t *testing.T)
 	err = <-done
 	require.True(t, started, "setup did not start: %v", err)
 	require.Error(t, err)
-	require.NoDirExists(t, canceledDst)
+	require.NoDirExists(t, canceledDst, "%v", err)
 	require.False(t, tuiTestBranchExists(t, source, "canceled-after-create"))
 }
 
@@ -802,4 +805,343 @@ func TestCheckpointForkAfterSourceAttributesChange(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "saved\n", string(data))
 	require.Empty(t, runTUITestGitOutput(t, dst, "diff", "--cached", "--name-only"))
+}
+
+func TestCheckpointApplyCLI(t *testing.T) {
+	if err := git.RequireVersionContext(t.Context(), 2, 45); err != nil {
+		t.Skip(err)
+	}
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, _ := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	file := filepath.Join(root, "README.md")
+	added := "added[1].txt"
+	require.NoError(t, os.WriteFile(file, []byte("first\n2\n3\n4\n5\n6\n7\nlast\n"), 0644))
+	runTUITestGit(t, root, "add", "README.md")
+	runTUITestGit(t, root, "commit", "-m", "base")
+	require.NoError(t, os.WriteFile(file, []byte("FIRST\n2\n3\n4\n5\n6\n7\nlast\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, added), []byte("added content\n"), 0644))
+	runTUITestGit(t, root, "--literal-pathspecs", "add", "--", added)
+	out, diag, err := runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "save", "--label", "edit")
+	require.NoError(t, err, "%s %s", out, diag)
+	var saved struct{ ID string }
+	require.NoError(t, json.Unmarshal(out, &saved))
+	runTUITestGit(t, root, "reset", "--hard", "HEAD")
+	for _, tc := range []struct {
+		flags   []string
+		message string
+	}{
+		{[]string{"--onto", "HEAD"}, "at least one of the flags in the group [check new-branch] is required"},
+		{[]string{"--onto", "HEAD", "--check", "--new-branch", "bad", "--expect-target", "bad", "--expect-digest", "bad"}, "if any flags in the group [check new-branch] are set none of the others can be"},
+		{[]string{"--onto", "HEAD", "--new-branch", "bad"}, "if any flags in the group [new-branch expect-target expect-digest] are set they must all be set"},
+		{[]string{"--onto", "", "--check"}, "--onto must not be empty"},
+	} {
+		args := append([]string{"checkpoint", "apply", saved.ID}, tc.flags...)
+		_, diag, err = runInventoryCommand(t, binary, home, root, args...)
+		require.Error(t, err)
+		require.Contains(t, string(diag), tc.message)
+	}
+	require.NoError(t, os.WriteFile(file, []byte("first\n2\n3\n4\n5\n6\n7\nLAST\n"), 0644))
+	runTUITestGit(t, root, "commit", "-am", "target")
+	out, diag, err = runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "apply", saved.ID, "--onto", "HEAD", "--check")
+	require.NoError(t, err, "%s %s", out, diag)
+	var preview struct{ Status, Target, Digest string }
+	require.NoError(t, json.Unmarshal(out, &preview))
+	require.Equal(t, "clean", preview.Status)
+	runTUITestGit(t, root, "commit", "--allow-empty", "-m", "move target")
+	moved := strings.TrimSpace(runTUITestGitOutput(t, root, "rev-parse", "HEAD"))
+	_, diag, err = runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", "try-edit", "--expect-target", preview.Target, "--expect-digest", preview.Digest)
+	require.Error(t, err)
+	require.Contains(t, string(diag), preview.Target)
+	require.Contains(t, string(diag), moved)
+	require.Empty(t, runTUITestGitOutput(t, root, "branch", "--list", "try-edit"))
+	runTUITestGit(t, root, "reset", "--hard", preview.Target)
+	for _, tc := range []struct{ target, digest, message string }{
+		{"wrong", preview.Digest, "target changed since preview"},
+		{preview.Target, "wrong", "checkpoint digest changed since preview"},
+	} {
+		_, diag, err = runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", "try-edit", "--expect-target", tc.target, "--expect-digest", tc.digest)
+		require.Error(t, err)
+		require.Contains(t, string(diag), tc.message)
+		require.Empty(t, runTUITestGitOutput(t, root, "branch", "--list", "try-edit"))
+	}
+	out, diag, err = runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", "try-edit", "--expect-target", preview.Target, "--expect-digest", preview.Digest)
+	require.NoError(t, err, "%s %s", out, diag)
+	var created struct{ Status, Path, Origin string }
+	require.NoError(t, json.Unmarshal(out, &created))
+	require.Equal(t, "created", created.Status)
+	require.Equal(t, "unreviewed", created.Origin)
+	data, err := os.ReadFile(filepath.Join(created.Path, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "FIRST\n2\n3\n4\n5\n6\n7\nLAST\n", string(data))
+	data, err = os.ReadFile(filepath.Join(created.Path, added))
+	require.NoError(t, err)
+	require.Equal(t, "added content\n", string(data))
+	require.Empty(t, runTUITestGitOutput(t, created.Path, "diff", "--cached", "--name-only"))
+	require.Contains(t, runTUITestGitOutput(t, created.Path, "--literal-pathspecs", "diff", "--name-only", "--", added), added)
+}
+
+func TestCheckpointApplyCLIVersionGate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell wrapper")
+	}
+	binary, cleanup := buildDaemonTestBinaries(t)
+	root, _ := newChangesSubprocessWorktrees(t)
+	home := newChangesSubprocessHome(t, root)
+	registerDaemonCleanup(t, cleanup, home)
+	installInventoryTmuxFixture(t)
+	privateHome := t.TempDir()
+	t.Setenv("HOME", privateHome)
+	t.Setenv("XDG_CONFIG_HOME", privateHome)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "README.md"), []byte("saved\n"), 0644))
+	out, diag, err := runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "save", "--label", "edit")
+	require.NoError(t, err, "%s %s", out, diag)
+	var saved struct{ ID string }
+	require.NoError(t, json.Unmarshal(out, &saved))
+	cp, err := worktree.OpenCheckpoint(filepath.Join(home, "checkpoints"), saved.ID)
+	require.NoError(t, err)
+	real, err := exec.LookPath("git")
+	require.NoError(t, err)
+	stub := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = version ]; then printf 'git version 2.44.4\\n'; exit 0; fi\nexec '%s' \"$@\"\n", real)
+	require.NoError(t, os.WriteFile(filepath.Join(stub, "git"), []byte(script), 0700))
+	t.Setenv("PATH", stub+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_, diag, err = runInventoryCommand(t, binary, home, root, "checkpoint", "--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", "gated", "--expect-target", "old", "--expect-digest", cp.Digest())
+	require.Error(t, err)
+	require.Contains(t, string(diag), "cannot verify target since preview: unsupported_git")
+	require.False(t, tuiTestBranchExists(t, root, "gated"))
+}
+
+func TestCheckpointApplyPublishesUnreviewed(t *testing.T) {
+	if err := git.RequireVersionContext(t.Context(), 2, 45); err != nil {
+		t.Skip(err)
+	}
+	resetFleetCommandDeps(t)
+	source, _ := handoffFixture(t)
+	file := filepath.Join(source, "README.md")
+	require.NoError(t, os.WriteFile(file, []byte("one\n2\n3\n4\n5\n6\n7\neight\n"), 0644))
+	runTUITestGit(t, source, "add", "README.md")
+	runTUITestGit(t, source, "commit", "-m", "base")
+	require.NoError(t, os.WriteFile(file, []byte("ONE\n2\n3\n4\n5\n6\n7\neight\n"), 0644))
+	dir, err := checkpointDir()
+	require.NoError(t, err)
+	saved, err := worktree.SaveCheckpoint(t.Context(), source, dir, "edit", nil)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(file, []byte("one\n2\n3\n4\n5\n6\n7\nEIGHT\n"), 0644))
+	runTUITestGit(t, source, "commit", "-am", "target")
+	target := strings.TrimSpace(runTUITestGitOutput(t, source, "rev-parse", "HEAD"))
+	current := strings.TrimSpace(runTUITestGitOutput(t, source, "branch", "--show-current"))
+	calls := 0
+	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) { calls++ }
+	run := func(branch, target string) (string, error) {
+		t.Helper()
+		cmd := newCheckpointCommand()
+		cmd.SetContext(t.Context())
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs([]string{"--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", branch, "--expect-target", target, "--expect-digest", saved.Digest()})
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	runTUITestGit(t, source, "checkout", "-b", "conflict-target", saved.Base)
+	require.NoError(t, os.WriteFile(file, []byte("CONFLICT\n2\n3\n4\n5\n6\n7\neight\n"), 0644))
+	runTUITestGit(t, source, "commit", "-am", "conflict")
+	_, err = run("conflict-fork", strings.TrimSpace(runTUITestGitOutput(t, source, "rev-parse", "HEAD")))
+	require.ErrorContains(t, err, "checkpoint merge is conflicted")
+	require.Zero(t, calls)
+	require.False(t, tuiTestBranchExists(t, source, "conflict-fork"))
+	runTUITestGit(t, source, "checkout", current)
+	output, err := run("apply-check", target)
+	require.NoError(t, err, output)
+	require.Equal(t, 1, calls)
+	var created struct{ Path, Origin string }
+	require.NoError(t, json.Unmarshal([]byte(output), &created))
+	require.Equal(t, "unreviewed", created.Origin)
+	reg, err := registry.New()
+	require.NoError(t, err)
+	entry, ok := reg.Get(created.Path)
+	require.True(t, ok)
+	require.True(t, entry.UnreviewedRemoteSource)
+}
+
+func TestCheckpointForkCheckoutFailureRetainsWithoutIdentity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("missing loose object fixture")
+	}
+	source, _ := handoffFixture(t)
+	// A local, absent promisor keeps the failed checkout offline.
+	runTUITestGit(t, source, "remote", "set-url", "origin", "file://"+filepath.ToSlash(filepath.Join(t.TempDir(), "missing.git")))
+	require.NoError(t, os.WriteFile(filepath.Join(source, "missing"), []byte("base-only content"), 0644))
+	runTUITestGit(t, source, "add", "missing")
+	runTUITestGit(t, source, "commit", "-m", "base")
+	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
+	item, err := worktree.SaveCheckpoint(t.Context(), source, t.TempDir(), "snapshot", nil)
+	require.NoError(t, err)
+	expected, err := item.CheckFork(t.Context(), source)
+	require.NoError(t, err)
+	blob := strings.TrimSpace(runTUITestGitOutput(t, source, "rev-parse", "HEAD:missing"))
+	runTUITestGit(t, source, "config", "remote.origin.promisor", "true")
+	require.NoError(t, os.Remove(filepath.Join(source, ".git", "objects", blob[:2], blob[2:])))
+	manager := worktree.New(git.NewOffline(t.Context(), source, nil), &models.Config{})
+	before := runTUITestGitOutput(t, source, "worktree", "list", "--porcelain")
+	dst := filepath.Join(t.TempDir(), "fork")
+	_, err = forkCheckpoint(t.Context(), manager, source, "missing-checkout", dst, item.Handoff, false, expected)
+	require.ErrorContains(t, err, "checkpoint fork retained (identity was not established)")
+	require.ErrorContains(t, err, "kwt remove")
+	require.True(t, tuiTestBranchExists(t, source, "missing-checkout"))
+	require.NotEqual(t, before, runTUITestGitOutput(t, source, "worktree", "list", "--porcelain"))
+}
+
+func TestCheckpointApplyCLICancellation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell wrapper")
+	}
+	if err := git.RequireVersionContext(t.Context(), 2, 45); err != nil {
+		t.Skip(err)
+	}
+	source, _ := handoffFixture(t)
+	dir, err := checkpointDir()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "README.md"), []byte("saved\n"), 0644))
+	saved, err := worktree.SaveCheckpoint(t.Context(), source, dir, "edit", nil)
+	require.NoError(t, err)
+	real, err := exec.LookPath("git")
+	require.NoError(t, err)
+	stub := t.TempDir()
+	marker := filepath.Join(stub, "blocked")
+	script := fmt.Sprintf("#!/bin/sh\nfor arg in \"$@\"; do if [ \"$arg\" = read-tree ]; then : > '%s'; exec sleep 60; fi; done\nexec '%s' \"$@\"\n", marker, real)
+	require.NoError(t, os.WriteFile(filepath.Join(stub, "git"), []byte(script), 0700))
+	t.Setenv("PATH", stub+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := newCheckpointCommand()
+	cmd.SetContext(ctx)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--json", "apply", saved.ID, "--onto", "HEAD", "--check"})
+	done := make(chan error, 1)
+	go func() { done <- cmd.Execute() }()
+	// The stub sleeps after creating the marker; the go test timeout guards a hang.
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("command exited before blocking: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	cancel()
+	err = <-done
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotContains(t, out.String(), `"status":"unable"`)
+}
+
+func TestCheckpointApplyReportsOmissionsAndActionableHints(t *testing.T) {
+	if err := git.RequireVersionContext(t.Context(), 2, 45); err != nil {
+		t.Skip(err)
+	}
+	resetFleetCommandDeps(t)
+	source, _ := handoffFixture(t)
+	// Where sh is missing, running setup would fail the apply instead.
+	viper.Set("repository_settings", []models.RepositorySetting{{Repository: "**", SetupUnreviewedCheckouts: true, SetupCommands: []string{"touch SETUP"}}})
+	publishFleetBestEffortForCommand = func(*cobra.Command, *models.Config) {}
+	file := filepath.Join(source, "README.md")
+	require.NoError(t, os.WriteFile(file, []byte("base\n"), 0644))
+	runTUITestGit(t, source, "add", "README.md")
+	runTUITestGit(t, source, "commit", "-m", "base")
+	require.NoError(t, os.WriteFile(file, []byte("saved\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(source, "untracked"), []byte("not saved"), 0644))
+	dir, err := checkpointDir()
+	require.NoError(t, err)
+	saved, err := worktree.SaveCheckpoint(t.Context(), source, dir, "edit", nil)
+	require.NoError(t, err)
+	runTUITestGit(t, source, "checkout", "--", "README.md")
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		c := newCheckpointCommand()
+		c.SetContext(t.Context())
+		var out bytes.Buffer
+		c.SetOut(&out)
+		c.SetErr(&out)
+		c.SetArgs(args)
+		err := c.Execute()
+		return out.String(), err
+	}
+	text, err := run("apply", saved.ID, "--onto", "HEAD", "--check")
+	require.NoError(t, err)
+	require.Contains(t, text, "1 untracked file(s) were not saved")
+	require.Contains(t, text, "To create a fork:")
+	raw, err := run("--json", "apply", saved.ID, "--onto", "HEAD", "--check")
+	require.NoError(t, err)
+	var p struct {
+		Target, Digest string
+		Untracked      int `json:"untracked"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &p))
+	require.Equal(t, 1, p.Untracked)
+	created, err := run("--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", "omission-json", "--expect-target", p.Target, "--expect-digest", p.Digest)
+	require.NoError(t, err, created)
+	var result struct {
+		Untracked int `json:"untracked"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(created), &result))
+	require.Equal(t, 1, result.Untracked)
+	created, err = run("apply", saved.ID, "--onto", "HEAD", "--new-branch", "omission-text", "--expect-target", p.Target, "--expect-digest", p.Digest)
+	require.NoError(t, err, created)
+	require.Contains(t, created, "1 untracked file(s) were not saved")
+	text, err = run("apply", saved.ID, "--onto", "missing-revision", "--check")
+	require.NoError(t, err)
+	require.Contains(t, text, "Status: unable")
+	require.NotContains(t, text, "Target: ")
+	require.NotContains(t, text, "Result: ")
+	require.NotContains(t, text, "To create a fork:")
+	require.NoError(t, os.WriteFile(file, []byte("target\n"), 0644))
+	runTUITestGit(t, source, "commit", "-am", "conflict")
+	text, err = run("apply", saved.ID, "--onto", "HEAD", "--check")
+	require.NoError(t, err)
+	require.Contains(t, text, "Status: conflicted")
+	require.Contains(t, text, "CONFLICT")
+	require.NotContains(t, text, "Result: ")
+	require.NotContains(t, text, "To create a fork:")
+	require.NoError(t, os.WriteFile(file, []byte("saved\n"), 0644))
+	runTUITestGit(t, source, "commit", "-am", "already saved")
+	text, err = run("apply", saved.ID, "--onto", "HEAD", "--check")
+	require.NoError(t, err)
+	require.Contains(t, text, "Status: clean")
+	require.Contains(t, text, "Changed paths: 0")
+	require.Contains(t, text, "To create a fork:")
+	raw, err = run("--json", "apply", saved.ID, "--onto", "HEAD", "--check")
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal([]byte(raw), &p))
+	beforeHead := runTUITestGitOutput(t, source, "rev-parse", "HEAD")
+	beforeStatus := runTUITestGitOutput(t, source, "status", "--porcelain=v1")
+	created, err = run("--json", "apply", saved.ID, "--onto", "HEAD", "--new-branch", "already-present", "--expect-target", p.Target, "--expect-digest", p.Digest)
+	require.NoError(t, err, created)
+	var emptyResult struct {
+		Path, Origin string
+		ChangedPaths *int `json:"changed_paths"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(created), &emptyResult))
+	require.Equal(t, "unreviewed", emptyResult.Origin)
+	require.NotNil(t, emptyResult.ChangedPaths)
+	require.Zero(t, *emptyResult.ChangedPaths)
+	require.Equal(t, beforeHead, runTUITestGitOutput(t, emptyResult.Path, "rev-parse", "HEAD"))
+	require.Empty(t, runTUITestGitOutput(t, emptyResult.Path, "status", "--porcelain=v1"))
+	require.Equal(t, beforeHead, runTUITestGitOutput(t, source, "rev-parse", "HEAD"))
+	require.Equal(t, beforeStatus, runTUITestGitOutput(t, source, "status", "--porcelain=v1"))
+	require.NoFileExists(t, filepath.Join(emptyResult.Path, "SETUP"))
+	created, err = run("apply", saved.ID, "--onto", "HEAD", "--new-branch", "already-present-text", "--expect-target", p.Target, "--expect-digest", p.Digest)
+	require.NoError(t, err, created)
+	require.Contains(t, created, "No changes to apply")
+}
+
+func TestCheckpointApplyConflictPathLabels(t *testing.T) {
+	require.Equal(t, `Conflict (go-quoted): "bad-\xff"`, formatConflictPath(`"bad-\xff"`, "go-quoted"))
+	require.Equal(t, "Conflict: plain", formatConflictPath("plain", ""))
 }
