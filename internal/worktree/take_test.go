@@ -356,13 +356,13 @@ func TestTakeNonConflictingCopy(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(src, "alias", "file"), []byte("dummy"), 0644))
 		require.NoError(t, os.Mkdir(filepath.Join(dst, "real"), 0755))
 		require.NoError(t, os.Symlink("real", filepath.Join(dst, "alias")))
-		require.Empty(t, copyFileMatchesInRoot(src, dst, []string{"alias/file"}))
+		require.Empty(t, copyFileMatchesInRoot(src, dst, []string{"alias/file"}, false))
 		got, err := os.ReadFile(filepath.Join(dst, "real", "file"))
 		require.NoError(t, err)
 		require.Equal(t, "dummy", string(got))
 		require.NoError(t, os.Remove(filepath.Join(dst, "alias")))
 		require.NoError(t, os.Symlink(outside, filepath.Join(dst, "alias")))
-		require.NotEmpty(t, copyFileMatchesInRoot(src, dst, []string{"alias/file"}))
+		require.NotEmpty(t, copyFileMatchesInRoot(src, dst, []string{"alias/file"}, false))
 		require.NoFileExists(t, filepath.Join(outside, "file"))
 	})
 	t.Run("ignored file", func(t *testing.T) {
@@ -579,4 +579,22 @@ func TestTakeInputChangesDuringMaterialization(t *testing.T) {
 	require.NoFileExists(t, marker)
 	require.NoDirExists(t, dst)
 	require.Error(t, r.run("show-ref", "--verify", "refs/heads/take"))
+}
+
+func TestTakeMarksOnlyLocalSources(t *testing.T) {
+	repo, _ := checkpointFixture(t)
+	linked := filepath.Join(t.TempDir(), "unreviewed")
+	require.NoError(t, repo.run("worktree", "add", "-b", "unreviewed", linked))
+	require.NoError(t, os.WriteFile(filepath.Join(linked, "README.md"), []byte("unreviewed edit"), 0600))
+	for _, tc := range []struct {
+		source, branch string
+		local          bool
+	}{{repo.Path, "take-local", true}, {linked, "take-unreviewed", false}} {
+		m := New(git.NewWithContext(t.Context(), tc.source), &models.Config{})
+		dst := filepath.Join(t.TempDir(), tc.branch)
+		_, err := m.Create(t.Context(), CreateOptions{Branch: tc.branch, Path: dst, NewBranch: true, Takes: []string{".:README.md"}})
+		require.NoError(t, err)
+		local, reason := SourceLocal(t.Context(), dst)
+		require.Equal(t, tc.local, local, reason)
+	}
 }

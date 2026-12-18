@@ -37,6 +37,9 @@ type bareContainerGit interface {
 	GetBareContainerPath() (string, error)
 }
 
+// ErrRegistryOwnershipChanged means cleanup must preserve the acquired worktree.
+var ErrRegistryOwnershipChanged = errors.New("registry ownership changed")
+
 // Manager handles worktree operations.
 type Manager struct {
 	git                   GitInterface
@@ -219,8 +222,8 @@ func (m *Manager) addUnreviewedSource(
 		}
 		if !cleaned {
 			return result, fmt.Errorf(
-				"%w (registry ownership changed for %s; preserved)",
-				err,
+				"%w (%w for %s; preserved)",
+				err, ErrRegistryOwnershipChanged,
 				path,
 			)
 		}
@@ -239,8 +242,8 @@ func (m *Manager) addUnreviewedSource(
 	}
 	if !replaced {
 		return result, fmt.Errorf(
-			"worktree created at %s but registry ownership changed; preserved",
-			path,
+			"worktree created at %s but %w; preserved",
+			path, ErrRegistryOwnershipChanged,
 		)
 	}
 	return result, nil

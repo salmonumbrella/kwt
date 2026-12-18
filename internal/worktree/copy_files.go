@@ -1,10 +1,12 @@
 package worktree
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
 	"go.kenn.io/kwt/internal/filesystem"
@@ -57,8 +59,10 @@ func copyFileMatchesTo(fs filesystem.FileSystemInterface, srcRoot, dstRoot strin
 	return errs
 }
 
-// copyFileMatchesInRoot confines --take copies even if a destination symlink changes after preflight.
-func copyFileMatchesInRoot(srcRoot, dstRoot string, matches []string) []error {
+// copyFileMatchesInRoot confines copies even if a destination symlink changes after preflight.
+// Exclusive copies also never overwrite, follow a destination symlink, or open
+// non-regular sources.
+func copyFileMatchesInRoot(srcRoot, dstRoot string, matches []string, exclusive bool) []error {
 	root, err := os.OpenRoot(dstRoot)
 	if err != nil {
 		return []error{fmt.Errorf("open copy destination %q: %w", dstRoot, err)}
@@ -72,25 +76,57 @@ func copyFileMatchesInRoot(srcRoot, dstRoot string, matches []string) []error {
 			errs = append(errs, fmt.Errorf("stat %q: %w", srcPath, err))
 			continue
 		}
-		if info.IsDir() {
+		if info.IsDir() || exclusive && !info.Mode().IsRegular() {
 			continue
 		}
-		if err := copyFileInRoot(root, srcPath, relPath); err != nil {
+		if err := copyFileInRoot(root, srcPath, relPath, exclusive); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errs
 }
 
-func copyFileInRoot(root *os.Root, srcPath, relPath string) error {
-	if err := root.MkdirAll(filepath.Dir(relPath), 0755); err != nil {
+func copyFileInRoot(root *os.Root, srcPath, relPath string, exclusive bool) error {
+	if err := mkdirInRoot(root, filepath.Dir(relPath), exclusive); err != nil {
 		return fmt.Errorf("create directory for %q: %w", relPath, err)
 	}
 	return copyFileStream(srcPath, relPath,
 		func() (io.ReadCloser, error) { return os.Open(srcPath) },
 		func() (io.WriteCloser, error) {
-			return root.OpenFile(relPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0666)
+			return root.OpenFile(relPath, rootCopyFlags(exclusive), 0666)
 		})
+}
+
+func rootCopyFlags(exclusive bool) int {
+	if exclusive {
+		return os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	}
+	return os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+}
+
+// mkdirInRoot creates dir. Exclusive copies refuse an existing non-directory
+// component because MkdirAll would follow an in-root symlink.
+func mkdirInRoot(root *os.Root, dir string, exclusive bool) error {
+	if !exclusive {
+		return root.MkdirAll(dir, 0755)
+	}
+	current := "."
+	for _, part := range strings.Split(dir, string(filepath.Separator)) {
+		if part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		fi, err := root.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			err = root.Mkdir(current, 0755)
+		} else if err == nil && !fi.IsDir() {
+			err = fmt.Errorf("copy destination component %q is not a directory", current)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // copySingleFile copies a single file from srcPath to the corresponding path under dstRoot.

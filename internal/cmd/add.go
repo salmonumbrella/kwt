@@ -35,6 +35,7 @@ var (
 	addSelectLayout         bool
 	addNoLaunch             bool
 	addFrom                 string
+	addCheckpoint           string
 	addTakes                []string
 	addExpectedRepository   string
 	addExpectedRegistration string
@@ -57,6 +58,9 @@ When -b creates a branch, kwt fetches origin and starts from its default branch.
 If that remote base is unavailable, it falls back to local main, then master,
 then the branch checked out in the primary worktree. Repository setup runs
 automatically when -b creates a new branch.
+
+With -b, --checkpoint ID restores the saved tracked edits before setup.
+Unreviewed checkpoints skip setup and workspace launch.
 
 With -b, use --take :PATH for the staged version or --take .:PATH for
 the version on disk. This starts at the current HEAD and leaves the selected
@@ -94,7 +98,7 @@ the checkout and explicitly open it. Opening does not run repository setup.`,
 
   # Create worktree expiring in 1 hour
   kwt add --expires 1h hotfix/quick-test`,
-	RunE:              runAdd,
+	RunE:              withGracefulSignals(runAdd),
 	ValidArgsFunction: getBranchCompletions,
 }
 
@@ -112,6 +116,7 @@ func init() {
 		"Create the worktree without launching a workspace")
 	addCmd.Flags().StringArrayVar(&addTakes, "take", nil,
 		"Seed a new branch from :PATH (index) or .:PATH (disk), repeatable")
+	addCmd.Flags().StringVar(&addCheckpoint, "checkpoint", "", "Fork saved tracked edits from a checkpoint")
 	addCmd.Flags().StringVar(&addFrom, "from", "",
 		"Create a local tracking branch from this remote ref")
 	addCmd.Flags().StringVar(
@@ -177,6 +182,35 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		if len(addTakes) != 0 && !addBranch {
 			return fmt.Errorf("--take requires -b")
 		}
+		if commandFlagChanged(cmd, "checkpoint") && addCheckpoint == "" {
+			return fmt.Errorf("--checkpoint requires a non-empty ID")
+		}
+		if addCheckpoint != "" && (!addBranch || len(addTakes) != 0 || addFrom != "" || addInteractive || addForce) {
+			return fmt.Errorf("--checkpoint requires -b and cannot be combined with --take, --from, -i or -f")
+		}
+		mainPath, err := ctx.Git.GetMainRepositoryPath()
+		if err != nil {
+			return fmt.Errorf("identify main repository: %w", err)
+		}
+		var checkpoint *worktree.Checkpoint
+		var expected *worktree.CheckpointDelta
+		var checkpointTrusted bool
+		var checkpointReason string
+		if addCheckpoint != "" {
+			dir, err := checkpointDir()
+			if err != nil {
+				return err
+			}
+			checkpoint, err = worktree.OpenCheckpoint(dir, addCheckpoint)
+			if err != nil {
+				return err
+			}
+			expected, err = checkpoint.CheckFork(commandContext, mainPath)
+			if err != nil {
+				return err
+			}
+			checkpointTrusted, checkpointReason = checkpoint.Trust(commandContext, mainPath)
+		}
 
 		var branch string
 		var path string
@@ -240,7 +274,10 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		// Only worktree creation and the tmux attach below are side-effecting,
 		// so they run after this point.
 		layoutRequested := addLayout != "" || addSelectLayout
-		unreviewedSource := !addBranch
+		unreviewedSource := !addBranch || (checkpoint != nil && !checkpointTrusted)
+		if checkpoint != nil && !checkpointTrusted && layoutRequested {
+			return fmt.Errorf("checkpoint %s is unreviewed (%s) and cannot be launched; inspect it and run kwt open", addCheckpoint, checkpointReason)
+		}
 		if unreviewedSource && layoutRequested {
 			return fmt.Errorf(
 				"existing branches cannot be combined with --layout/--select-layout; " +
@@ -283,10 +320,6 @@ func runAdd(cmd *cobra.Command, args []string) error {
 				return err
 			}
 		}
-		mainPath, err := ctx.Git.GetMainRepositoryPath()
-		if err != nil {
-			return fmt.Errorf("identify main repository: %w", err)
-		}
 		home, err := config.CanonicalHome()
 		if err != nil {
 			return err
@@ -323,10 +356,13 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			launchRunner = newAddWorkspaceRunner(ctx.Config, protectedNames)
 		}
 		err = guard.run(commandContext, func() error {
-			created, mutationErr := ctx.WorktreeManager.Create(commandContext, worktree.CreateOptions{
-				Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes,
-				RequireGeneration: addExpires != "" || launch,
-			})
+			var created shared.CreateResult
+			var mutationErr error
+			if checkpoint != nil {
+				created, mutationErr = forkCheckpoint(commandContext, ctx.WorktreeManager, mainPath, branch, path, checkpoint.Handoff, checkpointTrusted, expected)
+			} else {
+				created, mutationErr = ctx.WorktreeManager.Create(commandContext, worktree.CreateOptions{Branch: branch, Path: path, Source: remoteSource, NewBranch: addBranch, Takes: addTakes, RequireGeneration: addExpires != "" || launch})
+			}
 			worktreePath, worktreeGeneration = created.Path, created.IdentityValue
 			if mutationErr != nil {
 				return mutationErr
@@ -335,7 +371,11 @@ func runAdd(cmd *cobra.Command, args []string) error {
 			if addExpires != "" {
 				reg, registryErr := registry.New()
 				if registryErr != nil {
-					return fmt.Errorf("failed to open registry: %w", registryErr)
+					e := fmt.Errorf("failed to open registry: %w", registryErr)
+					if checkpoint != nil {
+						return rollbackFork(commandContext, created, checkpoint.Base, e)
+					}
+					return e
 				}
 
 				t := time.Now().Add(expiresDuration)
@@ -350,14 +390,15 @@ func runAdd(cmd *cobra.Command, args []string) error {
 					branch,
 					expiresAt,
 				); err != nil {
-					return fmt.Errorf("failed to register worktree: %w", err)
+					e := fmt.Errorf("failed to register worktree: %w", err)
+					if checkpoint != nil {
+						return rollbackFork(commandContext, created, checkpoint.Base, e)
+					}
+					return e
 				}
 			}
 
-			printAddResult(os.Stdout, branch, expiresAt)
-			if unreviewedSource {
-				_, _ = fmt.Fprintln(os.Stdout, existingBranchReviewMessage())
-			}
+			printAddOutcome(os.Stdout, branch, expiresAt, checkpoint, checkpointReason, unreviewedSource)
 			publishFleetBestEffortForCommand(cmd, ctx.Config)
 			if launch {
 				projects := []models.Project(nil)
@@ -433,8 +474,8 @@ func registerWorktreeExpiration(
 				)
 			}
 			return fmt.Errorf(
-				"registry ownership changed for %s",
-				worktreePath,
+				"%w for %s",
+				worktree.ErrRegistryOwnershipChanged, worktreePath,
 			)
 		}
 		return nil
@@ -480,6 +521,26 @@ func printAddResult(w io.Writer, branch string, expiresAt *time.Time) {
 	_, _ = fmt.Fprintf(w, "Created worktree for branch '%s'\n", branch)
 	if expiresAt != nil {
 		_, _ = fmt.Fprintf(w, "Worktree expires at %s\n", expiresAt.Format(time.RFC3339))
+	}
+}
+
+// printAddOutcome reports a successful add, including what a checkpoint fork
+// restored and omitted, and why an unreviewed checkout needs inspection.
+func printAddOutcome(w io.Writer, branch string, expiresAt *time.Time, cp *worktree.Checkpoint, reason string, unreviewed bool) {
+	printAddResult(w, branch, expiresAt)
+	if cp != nil {
+		_, _ = fmt.Fprintf(w, "Restored unstaged tracked edits from checkpoint %s.", cp.ID)
+		if cp.Untracked > 0 {
+			_, _ = fmt.Fprintf(w, " %d untracked file(s) were not saved.", cp.Untracked)
+		}
+		_, _ = fmt.Fprintln(w)
+	}
+	switch {
+	case !unreviewed:
+	case cp != nil:
+		_, _ = fmt.Fprintf(w, "Checkpoint %s is unreviewed (%s). Inspect this worktree, then run kwt open.\n", cp.ID, reason)
+	default:
+		_, _ = fmt.Fprintln(w, existingBranchReviewMessage())
 	}
 }
 

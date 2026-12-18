@@ -2,14 +2,17 @@ package worktree
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"unicode"
 
 	"go.kenn.io/kwt/internal/command"
 	"go.kenn.io/kwt/internal/credentials"
 	"go.kenn.io/kwt/internal/filesystem"
+	"go.kenn.io/kwt/internal/git"
 	"go.kenn.io/kwt/internal/template"
 	"go.kenn.io/kwt/internal/url"
 	"go.kenn.io/kwt/internal/utils"
@@ -52,7 +55,7 @@ func (m *Manager) runPostWorktreeSetupWithExecutorAndCopies(ctx context.Context,
 	if copies == nil {
 		copyErrors = CopyFilesWithGlob(filesystem.NewStandardFileSystem(), repoRoot, worktreePath, repoSetting.CopyFiles)
 	} else {
-		copyErrors = copyFileMatchesInRoot(repoRoot, worktreePath, *copies)
+		copyErrors = copyFileMatchesInRoot(repoRoot, worktreePath, *copies, false)
 	}
 	for _, err := range copyErrors {
 		fmt.Fprintf(os.Stderr, "[kwt] file copy error: %v\n", err)
@@ -218,4 +221,102 @@ func runRenderedSetup(ctx context.Context, executor Executor, path string, comma
 	}
 
 	return results
+}
+
+// CheckCopyOverlap rejects restored paths and skips paths already in the base.
+func (m *Manager) CheckCopyOverlap(ctx context.Context, base string, restored []string) ([]string, error) {
+	if m.config == nil {
+		return nil, nil
+	}
+	root, err := m.git.GetMainRepositoryPath()
+	if err != nil {
+		return nil, err
+	}
+	setting := findRepoSetting(m.config.RepositorySettings, root)
+	if setting == nil {
+		return nil, nil
+	}
+	g := git.NewOffline(ctx, root, nil)
+	raw, err := handoffOutput(ctx, g, nil, nil, "ls-tree", "-r", "--name-only", "-z", base, "--")
+	if err != nil {
+		return nil, err
+	}
+	tracked := foldPaths(strings.Split(string(raw), "\x00"))
+	seen := map[string]bool{}
+	var matches []string
+	for _, pattern := range setting.CopyFiles {
+		found, err := copyFileMatches(root, pattern)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range found {
+			for _, path := range restored {
+				if path != "" && strings.EqualFold(filepath.Clean(name), filepath.Clean(path)) {
+					return nil, fmt.Errorf("copy_files %q overlaps restored path %q; remove it from copy_files", pattern, path)
+				}
+			}
+			if tracked[foldPath(name)] || seen[name] {
+				continue
+			}
+			seen[name] = true
+			matches = append(matches, name)
+		}
+	}
+	return matches, nil
+}
+
+func foldPath(path string) string {
+	return strings.ToLower(strings.ToUpper(filepath.Clean(path)))
+}
+
+func foldPaths(paths []string) map[string]bool {
+	set := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		if path != "" {
+			set[foldPath(path)] = true
+		}
+	}
+	return set
+}
+
+// RunCheckpointSetup copies without overwriting, verifies, then runs setup.
+func (m *Manager) RunCheckpointSetup(ctx context.Context, branch, dst string, matches []string, verify func() error) error {
+	root, err := m.git.GetMainRepositoryPath()
+	if err != nil {
+		return err
+	}
+	if errs := copyFileMatchesInRoot(root, dst, matches, true); len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	if err := verify(); err != nil {
+		return err
+	}
+	if m.config == nil {
+		return ctx.Err()
+	}
+	setting := findRepoSetting(m.config.RepositorySettings, root)
+	if setting == nil {
+		return ctx.Err()
+	}
+	data := buildSetupTemplateData(m.git, branch, dst)
+	for _, rendered := range template.RenderCommands(setting.SetupCommands, data) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if rendered.Err != nil {
+			return fmt.Errorf("setup command template: %w", rendered.Err)
+		}
+		for _, result := range RunSetupCommands(ctx, command.NewStandardExecutor(), dst, []string{rendered.Rendered}) {
+			if result.Output != "" {
+				fmt.Fprintf(os.Stderr, "[kwt] setup command output: %s\n", result.Output)
+			}
+			if result.Err != nil {
+				return fmt.Errorf("setup command %s: %w", result.Command, result.Err)
+			}
+		}
+	}
+	if err := verify(); err != nil {
+		return err
+	}
+	return ctx.Err()
 }

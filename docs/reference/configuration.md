@@ -232,6 +232,17 @@ files are not selected and can still be copied. Other files copy from the
 primary checkout before
 `setup_commands` run.
 
+For a trusted `kwt add -b --checkpoint ID` fork, a `copy_files` match that
+names a restored path stops creation. A match naming another tracked path is
+skipped because the checkout already has it, even if the primary checkout's
+copy differs. Copies never overwrite an existing destination or follow a
+destination symlink. Setup runs after the restored edits have been verified and
+may leave files behind. The edits are verified again after setup, so a setup
+command that rewrites, stages, deletes, or reverts a restored tracked edit
+fails the fork and retains its worktree and branch. Setup may change other
+tracked files. Unreviewed checkpoint forks skip copies, setup, and
+automatic launch.
+
 Existing local and remote branches and PR imports skip `copy_files` and
 `setup_commands` by default, including when you later open or attach to the
 workspace. Run any desired project bootstrap explicitly after reviewing the

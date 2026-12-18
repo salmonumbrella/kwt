@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -56,4 +57,18 @@ func TestDefaultWorktreeBaseUsesPrimaryBranch(t *testing.T) {
 			require.Equal(t, "refs/heads/trunk", base)
 		})
 	}
+}
+
+func TestOfflineDefaultDoesNotUnconditionallyUseCachedRef(t *testing.T) {
+	repo := NewTestRepository(t)
+	old := strings.TrimSpace(gitOutput(t, repo.Path, "rev-parse", "HEAD"))
+	require.NoError(t, repo.run("update-ref", "refs/kwt/origin/default", old))
+	require.NoError(t, repo.run("commit", "--allow-empty", "-m", "new local default"))
+	execution, err := gitadapter.New(repo.Path).WorktreeExecution(nil, nil)
+	require.NoError(t, err)
+	repository, err := gitadapter.OpenWorktrees(t.Context(), execution)
+	require.NoError(t, err)
+	base, err := defaultWorktreeBase(t.Context(), repository, execution)
+	require.NoError(t, err)
+	require.Equal(t, "refs/heads/main", base)
 }
