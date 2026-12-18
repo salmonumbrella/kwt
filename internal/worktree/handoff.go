@@ -464,7 +464,42 @@ func errContext(err error) error {
 
 // Apply writes unstaged changes only after the caller verifies the checkout.
 func (b *Handoff) Apply(ctx context.Context, dir string) error {
-	return b.apply(git.NewOffline(ctx, dir, nil), nil, "--intent-to-add")
+	g := git.NewOffline(ctx, dir, nil)
+	if b.expected == nil {
+		return b.apply(g, nil, "--intent-to-add")
+	}
+	if err := checkHandoffPaths(b.expected.raw); err != nil {
+		return err
+	}
+	var added []string
+	for rest := b.expected.raw; len(rest) > 0; {
+		meta, tail, _ := bytes.Cut(rest, []byte{0})
+		name, next, _ := bytes.Cut(tail, []byte{0})
+		fields := strings.Fields(strings.TrimPrefix(string(meta), ":"))
+		if fields[4] == "A" {
+			added = append(added, string(name))
+		}
+		rest = next
+	}
+	// Git 2.45's apply --intent-to-add also changes tracked index entries.
+	// Apply to the worktree first, then mark only validated additions as intent.
+	if err := b.apply(g, nil); err != nil {
+		return err
+	}
+	for start := 0; start < len(added); {
+		end, size := start, 0
+		for end < len(added) && (end == start || (end-start < 128 && size+len(added[end])+1 <= 12000)) {
+			size += len(added[end]) + 1
+			end++
+		}
+		args := []string{"--literal-pathspecs", "add", "--intent-to-add", "--force", "--"}
+		args = append(args, added[start:end]...)
+		if err := g.RunWithStreams(nil, io.Discard, nil, args...); err != nil {
+			return handoffCommandError(ctx, err, "cannot mark checkpoint additions")
+		}
+		start = end
+	}
+	return nil
 }
 
 // Paths reports the validated paths in this delta.

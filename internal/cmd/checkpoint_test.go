@@ -293,6 +293,39 @@ func TestCheckpointForkPreservesCapturedEdits(t *testing.T) {
 	}
 }
 
+func TestCheckpointForkPreservesIndexAndAddedFile(t *testing.T) {
+	source, _ := handoffFixture(t)
+	file := filepath.Join(source, "README.md")
+	added := "ignored[one].txt"
+	require.NoError(t, os.WriteFile(filepath.Join(source, ".gitignore"), []byte("ignored*\n"), 0644))
+	runTUITestGit(t, source, "add", ".gitignore")
+	runTUITestGit(t, source, "commit", "-m", "ignore fixture")
+	require.NoError(t, os.WriteFile(file, []byte("saved tracked edit\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(source, added), []byte("saved added file\n"), 0644))
+	runTUITestGit(t, source, "--literal-pathspecs", "add", "-f", "--", added)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "omitted.txt"), []byte("not saved\n"), 0644))
+	item, err := worktree.SaveCheckpoint(t.Context(), source, t.TempDir(), "snapshot", nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, item.Untracked)
+	expected, err := item.CheckFork(t.Context(), source)
+	require.NoError(t, err)
+	baseBlob := runTUITestGitOutput(t, source, "rev-parse", "HEAD:README.md")
+	manager := worktree.New(git.NewWithContext(t.Context(), source), &models.Config{})
+	dst := filepath.Join(t.TempDir(), "fork")
+	created, err := forkCheckpoint(t.Context(), manager, source, "git-version-fork", dst, item.Handoff, false, expected)
+	require.NoError(t, err)
+	require.Equal(t, baseBlob, runTUITestGitOutput(t, created.Path, "rev-parse", ":README.md"))
+	require.Empty(t, runTUITestGitOutput(t, created.Path, "diff", "--cached", "--name-only"))
+	data, err := os.ReadFile(filepath.Join(created.Path, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "saved tracked edit\n", string(data))
+	data, err = os.ReadFile(filepath.Join(created.Path, added))
+	require.NoError(t, err)
+	require.Equal(t, "saved added file\n", string(data))
+	require.Contains(t, runTUITestGitOutput(t, created.Path, "--literal-pathspecs", "diff", "--name-only", "--", added), added)
+	require.NoFileExists(t, filepath.Join(created.Path, "omitted.txt"))
+}
+
 func TestCheckpointForkCLI(t *testing.T) {
 	binary, cleanup := buildDaemonTestBinaries(t)
 	root, _ := newChangesSubprocessWorktrees(t)

@@ -51,6 +51,26 @@ func TestHandoffPatchValidation(t *testing.T) {
 	require.ErrorContains(t, err, "checksum")
 }
 
+func TestHandoffApplyWithoutCheckpointDelta(t *testing.T) {
+	repo := NewTestRepository(t)
+	require.NoError(t, repo.run("remote", "add", "origin", "https://github.com/org/handoff.git"))
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "README.md"), []byte("legacy edit\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "new.txt"), []byte("legacy addition\n"), 0644))
+	require.NoError(t, repo.run("add", "new.txt"))
+	b, _, err := ExportHandoff(t.Context(), repo.Path, filepath.Join(t.TempDir(), "bundle"))
+	require.NoError(t, err)
+	require.Nil(t, b.expected)
+	dst := filepath.Join(t.TempDir(), "fork")
+	require.NoError(t, repo.run("worktree", "add", "-b", "legacy", dst))
+	require.NoError(t, b.Apply(t.Context(), dst))
+	data, err := os.ReadFile(filepath.Join(dst, "README.md"))
+	require.NoError(t, err)
+	require.Equal(t, "legacy edit\n", string(data))
+	data, err = os.ReadFile(filepath.Join(dst, "new.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "legacy addition\n", string(data))
+}
+
 func TestHandoffRejectsConflictAndSubmodule(t *testing.T) {
 	repo := NewTestRepository(t)
 	require.NoError(t, repo.run("remote", "add", "origin", "https://github.com/org/handoff.git"))
