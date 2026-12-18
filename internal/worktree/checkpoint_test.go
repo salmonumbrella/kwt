@@ -54,7 +54,9 @@ func TestCheckpointRejectsDrift(t *testing.T) {
 			require.Error(t, err)
 			if change == "cancel" {
 				require.ErrorIs(t, err, context.Canceled)
-			} else if change != "verify" {
+			} else if change == "verify" {
+				require.ErrorIs(t, err, os.ErrPermission)
+			} else {
 				require.ErrorContains(t, err, "checkout changed during save; nothing saved")
 			}
 			files, err := os.ReadDir(dir)
@@ -67,20 +69,6 @@ func TestCheckpointRejectsDrift(t *testing.T) {
 	cancel()
 	_, err := SaveCheckpoint(ctx, repo.Path, dir, "draft", nil)
 	require.ErrorIs(t, err, context.Canceled)
-}
-
-func TestCheckpointOriginless(t *testing.T) {
-	repo, dir := checkpointFixture(t)
-	moved := filepath.Join(t.TempDir(), "repository with space")
-	require.NoError(t, os.Rename(repo.Path, moved))
-	repo.Path = moved
-	require.NoError(t, repo.run("remote", "remove", "origin"))
-	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "draft", nil)
-	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(item.Project, "local/"))
-	require.NoError(t, item.Handoff.Check(t.Context(), repo.Path))
-	_, _, err = ExportHandoff(t.Context(), repo.Path, filepath.Join(dir, "export"))
-	require.ErrorContains(t, err, "stable project identity")
 }
 
 func TestCheckpointRejectsSymlinkEdits(t *testing.T) {
@@ -97,7 +85,7 @@ func TestCheckpointRejectsSymlinkEdits(t *testing.T) {
 	require.ErrorContains(t, err, "symlink and submodule changes are not supported")
 }
 
-func TestCheckpointLabelLength(t *testing.T) {
+func TestCheckpointLabelValidity(t *testing.T) {
 	for _, label := range []string{strings.Repeat("x", 129), "", "bad\nlabel", string([]byte{0xff})} {
 		_, err := SaveCheckpoint(t.Context(), "/missing", t.TempDir(), label, nil)
 		require.ErrorContains(t, err, "checkpoint label")
@@ -110,15 +98,31 @@ func TestCheckpointListOrder(t *testing.T) {
 	require.NoError(t, err)
 	second, err := SaveCheckpoint(t.Context(), repo.Path, dir, "same", nil)
 	require.NoError(t, err)
+	if first.ID < second.ID {
+		first, second = second, first
+	}
 	older := time.Now().Add(-time.Hour)
 	require.NoError(t, os.Chtimes(first.Path, older, older))
 	items, err := ListCheckpoints(dir)
 	require.NoError(t, err)
+	require.Len(t, items, 2)
 	require.Equal(t, []string{second.ID, first.ID}, []string{items[0].ID, items[1].ID})
 	require.NoError(t, os.Chtimes(second.Path, older, older))
 	items, err = ListCheckpoints(dir)
 	require.NoError(t, err)
-	require.Less(t, items[0].ID, items[1].ID)
+	require.Equal(t, []string{second.ID, first.ID}, []string{items[0].ID, items[1].ID})
+	for _, item := range items {
+		require.NotZero(t, item.Size)
+		require.Empty(t, item.patch, "listing must not retain patch payloads")
+	}
+	data, err := json.Marshal(first)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"untracked":0`)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(first.Path)
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	}
 }
 
 func TestCheckpointIntegrity(t *testing.T) {
@@ -145,7 +149,7 @@ func TestCheckpointIntegrity(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestCheckpointHandoffCompatibility(t *testing.T) {
+func TestHandoffHeaderOmissionsAndMissingBase(t *testing.T) {
 	repo, dir := checkpointFixture(t)
 	export := filepath.Join(dir, "export")
 	b, _, err := ExportHandoff(t.Context(), repo.Path, export)
@@ -163,8 +167,13 @@ func TestCheckpointHandoffCompatibility(t *testing.T) {
 
 func TestCheckpointRoundTrip(t *testing.T) {
 	repo, dir := checkpointFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, ".gitignore"), []byte("ignored\n"), 0600))
+	require.NoError(t, repo.run("add", ".gitignore"))
+	require.NoError(t, repo.run("commit", "-m", "ignore fixture"))
 	require.NoError(t, repo.run("add", "README.md"))
 	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "README.md"), []byte("saved unstaged"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "untracked"), []byte("private"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Path, "ignored"), []byte("private"), 0600))
 	g := git.NewOffline(t.Context(), repo.Path, nil)
 	index, err := g.RunCommand("ls-files", "-s")
 	require.NoError(t, err)
@@ -174,6 +183,7 @@ func TestCheckpointRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "draft", nil)
 	require.NoError(t, err)
+	require.Equal(t, 1, item.Untracked) // ignored is excluded
 	after, err := g.RunCommand("ls-files", "-s")
 	require.NoError(t, err)
 	require.Equal(t, index, after)
@@ -243,41 +253,31 @@ func TestCheckpointCaptureFiltersEnvironment(t *testing.T) {
 }
 
 func TestCheckpointLocalOriginIdentity(t *testing.T) {
-	repo, dir := checkpointFixture(t)
-	require.NoError(t, repo.run("remote", "set-url", "origin", filepath.Join(t.TempDir(), "local origin")))
-	item, err := saveCheckpoint(t.Context(), repo.Path, dir, "local", nil, func() {
-		require.NoError(t, repo.run("remote", "set-url", "origin", filepath.Join(t.TempDir(), "other")))
-	})
-	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(item.Project, "local/"))
-	require.NoError(t, item.Handoff.Check(t.Context(), repo.Path))
-	other := NewTestRepository(t)
-	require.ErrorContains(t, item.Handoff.Check(t.Context(), other.Path), "different project")
-}
-
-func TestCheckpointZeroUntrackedJSONAndPrivateFile(t *testing.T) {
-	repo, dir := checkpointFixture(t)
-	item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "draft", nil)
-	require.NoError(t, err)
-	data, err := json.Marshal(item)
-	require.NoError(t, err)
-	require.Contains(t, string(data), `"untracked":0`)
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(item.Path)
+	t.Run("no origin", func(t *testing.T) {
+		repo, dir := checkpointFixture(t)
+		moved := filepath.Join(t.TempDir(), "repository with space")
+		require.NoError(t, os.Rename(repo.Path, moved))
+		repo.Path = moved
+		require.NoError(t, repo.run("remote", "remove", "origin"))
+		item, err := SaveCheckpoint(t.Context(), repo.Path, dir, "draft", nil)
 		require.NoError(t, err)
-		require.Equal(t, os.FileMode(0600), info.Mode().Perm())
-	}
-}
-
-func TestCheckpointListDoesNotRetainPatches(t *testing.T) {
-	repo, dir := checkpointFixture(t)
-	_, err := SaveCheckpoint(t.Context(), repo.Path, dir, "draft", nil)
-	require.NoError(t, err)
-	items, err := ListCheckpoints(dir)
-	require.NoError(t, err)
-	require.Len(t, items, 1)
-	require.NotZero(t, items[0].Size)
-	require.Empty(t, items[0].patch, "listing must not retain patch payloads")
+		require.True(t, strings.HasPrefix(item.Project, "local/"))
+		require.NoError(t, item.Handoff.Check(t.Context(), repo.Path))
+		_, _, err = ExportHandoff(t.Context(), repo.Path, filepath.Join(dir, "export"))
+		require.ErrorContains(t, err, "stable project identity")
+	})
+	t.Run("local origin changes", func(t *testing.T) {
+		repo, dir := checkpointFixture(t)
+		require.NoError(t, repo.run("remote", "set-url", "origin", filepath.Join(t.TempDir(), "local origin")))
+		item, err := saveCheckpoint(t.Context(), repo.Path, dir, "local", nil, func() {
+			require.NoError(t, repo.run("remote", "set-url", "origin", filepath.Join(t.TempDir(), "other")))
+		})
+		require.NoError(t, err)
+		require.True(t, strings.HasPrefix(item.Project, "local/"))
+		require.NoError(t, item.Handoff.Check(t.Context(), repo.Path))
+		other := NewTestRepository(t)
+		require.ErrorContains(t, item.Handoff.Check(t.Context(), other.Path), "different project")
+	})
 }
 
 func TestCheckpointRejectsNestedAndEmptyIDs(t *testing.T) {
