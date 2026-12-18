@@ -1,16 +1,88 @@
 package herdrcore
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+func TestConnectHCCloseOversizedReply(t *testing.T) {
+	if os.Getenv("KWT_FAKE_HC") == "1" {
+		signal.Ignore(syscall.SIGPIPE)
+		input := bufio.NewReader(os.Stdin)
+		_, _ = input.ReadString('\n')
+		fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","id":1,"result":{"generation":1}}`)
+		_, _ = input.ReadString('\n')
+		fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","id":2,"result":{"address":"t7","labels":{"kwt.managed":"true"}}}`)
+		_, _ = input.ReadString('\n')
+		chunk := strings.Repeat("x", 64*1024)
+		for range 512 {
+			if _, err := os.Stdout.WriteString(chunk); err != nil {
+				if errors.Is(err, syscall.EPIPE) {
+					_ = os.WriteFile(os.Getenv("KWT_PIPE_MARKER"), []byte("closed"), 0o600)
+				}
+				os.Exit(0)
+			}
+		}
+		os.Exit(0)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a shell executable")
+	}
+	dir := t.TempDir()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nexec " + strconv.Quote(executable) + " -test.run=^TestConnectHCCloseOversizedReply$\n"
+	if err := os.WriteFile(filepath.Join(dir, "hc"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	t.Setenv("KWT_FAKE_HC", "1")
+	marker := filepath.Join(dir, "pipe-closed")
+	t.Setenv("KWT_PIPE_MARKER", marker)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	session, err := connectHC(ctx, os.Environ())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = session.get(ctx, "t7")
+	if err != nil {
+		_ = session.close()
+		t.Fatal(err)
+	}
+	_, err = session.read(ctx, "t7", 1000000)
+	closeErr := session.close()
+	if err == nil || !strings.Contains(err.Error(), "token too long") {
+		t.Fatalf("oversized reply error = %v, want scanner token too long", err)
+	}
+	if closeErr != nil {
+		t.Fatalf("close hc connect: %v", closeErr)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("child did not report a closed output pipe: %v", err)
+	}
+}
 
 // standaloneClient talks to fake through the same session code hc connect uses.
 func standaloneClient(t *testing.T, fake *FakeCore) (*Client, *[]string) {
@@ -428,13 +500,13 @@ func TestPendingLaunch(t *testing.T) {
 				t.Fatal(err)
 			}
 			fake.Update(terminal.Address, func(t *Terminal) { t.State, t.Reason = "finished", "spawn_pending" })
-			for _, action := range []func(context.Context, string) error{client.Attach, client.Kill} {
+			for _, action := range []func(context.Context, string) error{client.Attach, client.Kill, func(ctx context.Context, address string) error { _, err := client.Read(ctx, address, 0); return err }} {
 				err := action(t.Context(), selected.Address)
 				if err == nil || !strings.Contains(err.Error(), "pending") || !strings.Contains(err.Error(), "hc get t7") || strings.Contains(err.Error(), "finished") {
 					t.Errorf("pending launch: %v", err)
 				}
 			}
-			if len(*attached) != 0 || fake.Calls("terminal.kill") != 0 || fake.Calls("terminal.rm") != 0 || fake.Calls("terminal.run") != 0 {
+			if len(*attached) != 0 || fake.Calls("terminal.kill") != 0 || fake.Calls("terminal.rm") != 0 || fake.Calls("terminal.run") != 0 || fake.Calls("terminal.read") != 0 {
 				t.Fatal("acted on pending terminal")
 			}
 			if next == "live" {
@@ -521,7 +593,7 @@ func TestKillRefusesUnmanagedTerminal(t *testing.T) {
 }
 
 func TestActionsRefuseTerminalThatLostManagement(t *testing.T) {
-	for _, action := range []string{"attach", "rename", "kill"} {
+	for _, action := range []string{"attach", "rename", "kill", "read"} {
 		t.Run(action, func(t *testing.T) {
 			fake := StartFakeCore(t)
 			terminal := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}})
@@ -542,6 +614,8 @@ func TestActionsRefuseTerminalThatLostManagement(t *testing.T) {
 				err = client.Rename(t.Context(), selected.Address, "new")
 			case "kill":
 				err = client.Kill(t.Context(), selected.Address)
+			case "read":
+				_, err = client.Read(t.Context(), selected.Address, 0)
 			}
 			if err == nil || !strings.Contains(err.Error(), "not a kwt-managed terminal") {
 				t.Fatalf("%s error = %v, want unmanaged refusal", action, err)
@@ -549,7 +623,7 @@ func TestActionsRefuseTerminalThatLostManagement(t *testing.T) {
 			if len(*attached) != 0 {
 				t.Fatalf("unexpected attaches: %v", *attached)
 			}
-			for _, method := range []string{"terminal.label", "terminal.kill", "terminal.rm"} {
+			for _, method := range []string{"terminal.label", "terminal.kill", "terminal.rm", "terminal.read"} {
 				if calls := fake.Calls(method); calls != 0 {
 					t.Errorf("%s calls = %d, want 0", method, calls)
 				}
@@ -604,12 +678,99 @@ func TestRenameRefusals(t *testing.T) {
 	}
 }
 
-func TestAttachRefusesFinishedTerminal(t *testing.T) {
+func TestReadMissingAddressHint(t *testing.T) {
 	fake := StartFakeCore(t)
-	finished := fake.Add(Terminal{Labels: map[string]string{labelManaged: "true"}, State: "finished"})
-	client, attached := standaloneClient(t, fake)
-	if err := client.Attach(t.Context(), finished.Address); err == nil || len(*attached) != 0 {
-		t.Fatalf("attached to finished terminal: %v %v", err, *attached)
+	client, _ := standaloneClient(t, fake)
+	for _, method := range []string{"terminal.get", "terminal.read"} {
+		t.Run(method, func(t *testing.T) {
+			if method == "terminal.read" {
+				fake.Add(Terminal{Address: "t7", Labels: map[string]string{labelManaged: "true"}})
+				fake.Fail(method, &RPCError{Kind: "not_found", Message: "gone"})
+			}
+			got, err := client.Read(t.Context(), "t7", 0)
+			if got != nil || !IsKind(err, "not_found") || !strings.Contains(err.Error(), "no matching Core terminal") || !strings.Contains(err.Error(), "kwt herdr list --all") || !strings.Contains(err.Error(), "exact address") || strings.Contains(err.Error(), "--pattern") || !strings.Contains(err.Error(), "--auto-cleanup") {
+				t.Fatalf("read = %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestReadSafetyAndErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, address, stored, context, wantErr string
+	}{
+		{"workspace", "t7", "t7", ContextWorkspace, "workspace terminals cannot be read"},
+		{"protected", "t7", "t7", ContextProtectedWorkspace, "workspace terminals cannot be read"},
+		{"alias", "t9", "t7", "run", `returned terminal "t7" for "t9"`},
+		{"stale", "t7", "t70", "run", "no matching Core terminal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			fake.Add(Terminal{Address: tc.stored, State: "finished", Labels: map[string]string{labelManaged: "true", labelContext: tc.context, labelIdentifier: "build-t70"}})
+			if tc.name == "alias" {
+				fake.Alias(tc.address, tc.stored)
+			}
+			client, _ := standaloneClient(t, fake)
+			got, err := client.Read(t.Context(), tc.address, 0)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || got != nil || fake.Calls("terminal.read") != 0 {
+				t.Fatalf("read = %+v, %v; calls %d", got, err, fake.Calls("terminal.read"))
+			}
+			if tc.name == "stale" && !IsKind(err, "not_found") {
+				t.Fatalf("not_found lost: %v", err)
+			}
+		})
+	}
+	fake := StartFakeCore(t)
+	fake.Add(Terminal{Address: "t7", State: "live", Labels: map[string]string{labelManaged: "true"}})
+	fake.SetRead("t7", Read{Text: "\x1b\rraw", How: "partial", Why: "missing", Complete: false})
+	client, _ := standaloneClient(t, fake)
+	for _, lines := range []int{0, 80} {
+		got, err := client.Read(t.Context(), "t7", lines)
+		if err != nil || got.Address != "t7" || got.Text != "\x1b\rraw" || got.How != "partial" || got.Why != "missing" || got.Complete {
+			t.Fatalf("read = %+v, %v", got, err)
+		}
+	}
+	if !slices.Equal(fake.ReadLines(), []int{0, 80}) {
+		t.Fatalf("lines = %v", fake.ReadLines())
+	}
+	before := fake.Calls("hello")
+	for _, arg := range []struct {
+		address string
+		lines   int
+	}{{"dev", 0}, {"machine/t7", 0}, {"t7", -1}} {
+		if got, err := client.Read(t.Context(), arg.address, arg.lines); err == nil || got != nil {
+			t.Fatalf("invalid read = %+v, %v", got, err)
+		}
+	}
+	if fake.Calls("hello") != before {
+		t.Fatal("invalid input connected to Core")
+	}
+	fake.Fail("terminal.read", &RPCError{Message: "unavailable", Kind: "unavailable"})
+	if got, err := client.Read(t.Context(), "t7", 0); got != nil || !IsKind(err, "unavailable") || !strings.Contains(err.Error(), "read Core terminal t7:") {
+		t.Fatalf("read failure = %+v, %v", got, err)
+	}
+	fake.Fail("terminal.read", nil)
+	fake.Update("t7", func(terminal *Terminal) { terminal.State = "finished" })
+	fake.SetRead("t7", Read{Text: "failure\n", How: "screen", Complete: true})
+	if got, err := client.Read(t.Context(), "t7", 0); err != nil || got == nil || got.Address != "t7" || got.Text != "failure\n" || !got.Complete {
+		t.Fatalf("finished read = %+v, %v", got, err)
+	}
+	fake.dropRead.Store(true)
+	if got, err := client.Read(t.Context(), "t7", 0); got != nil || err == nil || !strings.Contains(err.Error(), "terminal.read: connection closed") || fake.Calls("terminal.read") != 5 {
+		t.Fatalf("lost reply = %+v, %v", got, err)
+	}
+}
+
+func TestAttachFinishedReadHint(t *testing.T) {
+	for _, tc := range []struct{ context, hint string }{{"run", "kwt herdr read t7"}, {ContextWorkspace, "hc read t7"}, {ContextProtectedWorkspace, "hc read t7"}} {
+		t.Run(tc.context, func(t *testing.T) {
+			fake := StartFakeCore(t)
+			fake.Add(Terminal{Address: "t7", State: "finished", Labels: map[string]string{labelManaged: "true", labelContext: tc.context}})
+			client, attached := standaloneClient(t, fake)
+			if err := client.Attach(t.Context(), "t7"); err == nil || !strings.Contains(err.Error(), tc.hint) || len(*attached) != 0 {
+				t.Fatalf("hint: %v, attached: %v", err, *attached)
+			}
+		})
 	}
 }
 

@@ -130,6 +130,24 @@ type terminalList struct {
 	Terminals []Terminal `json:"terminals"`
 }
 
+// Read is a terminal screen and its completeness information.
+type Read struct {
+	Address  string `json:"address"`
+	Text     string `json:"text"`
+	How      string `json:"how"`
+	Complete bool   `json:"complete"`
+	Why      string `json:"why,omitempty"`
+}
+
+func (s *session) read(ctx context.Context, address string, lines int) (*Read, error) {
+	result := &Read{}
+	if err := s.call(ctx, "terminal.read", map[string]any{"terminal": address, "lines": lines}, result); err != nil {
+		return nil, err
+	}
+	result.Address = address
+	return result, nil
+}
+
 // list lists terminals on this machine, optionally restricted to live or
 // kwt-managed ones. Core also lists connected machines' terminals as machine/tN;
 // kwt owns none.

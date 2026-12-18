@@ -1786,6 +1786,7 @@ unmanaged terminals. kwt does not install Core or change its settings.
 ```sh
 kwt herdr run [-w worktree] [--id identifier] [--context context] [--no-detach] [--auto-cleanup] "command"
 kwt herdr list [--all] [--include-unmanaged] [--json | --csv] [--watch]
+kwt herdr read <address> [--lines N] [--json]
 kwt herdr attach [--pattern] <address-or-pattern>
 kwt herdr kill [[--pattern] <address-or-pattern> | --all] [--force]
 kwt herdr rename [--pattern] <address-or-pattern> -- <identifier>
@@ -1822,6 +1823,18 @@ while it reads cost one more read, not one each. If Core goes away or a
 relist fails, it writes an error to stderr and exits non-zero. It does not
 reconnect, so a front end can treat exit as the end of the stream. JSON and
 CSV cannot be combined.
+
+`read` shows the live or last screen of an exact local kwt-managed standalone
+terminal address. `--lines N` requests up to N history lines above the screen
+(default 0). Plain output goes to stdout with control characters escaped and a
+final newline added when needed. `--json` encodes the response in `address`,
+`text`, `how`, `complete`, and optional `why` fields without terminal-control
+escaping. Partial reads warn on stderr and succeed. Names, remote addresses,
+unmanaged terminals, workspaces, pending launches and missing records are
+refused. Output disappears when `--auto-cleanup` removes the record.
+`list` and `--watch` do not request or include the read response; screen text
+is not a listing field, although argv, title and status messages are Core
+metadata that can overlap it.
 
 `attach`, `kill`, and `rename` treat Core addresses such as `t7` and `t1b` as
 exact. If `t7` disappears, `kwt herdr kill t7` fails even if another terminal

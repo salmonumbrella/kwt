@@ -25,6 +25,7 @@ type herdrClient interface {
 	List(context.Context, bool, bool) ([]herdrcore.Terminal, error)
 	Watch(context.Context, bool, bool, func([]herdrcore.Terminal) error) error
 	Attach(context.Context, string) error
+	Read(context.Context, string, int) (*herdrcore.Read, error)
 	Kill(context.Context, string) error
 	Rename(context.Context, string, string) error
 }
@@ -34,20 +35,56 @@ func init() { rootCmd.AddCommand(newHerdrCommand(herdrcore.NewClient())) }
 func newHerdrCommand(client herdrClient) *cobra.Command {
 	parent := &cobra.Command{
 		Use: "herdr", Short: "Manage Herdr Core terminals for long-running commands",
-		Long: `Run, list, attach to, stop, and rename local Herdr Core terminals.
-Listing can include terminals kwt did not start; attach, kill, and rename act only on kwt-managed terminals.
+		Long: `Run, list, read, attach to, stop, and rename local Herdr Core terminals.
+Listing can include terminals kwt did not start; read, attach, kill, and rename act only on kwt-managed terminals.
 Requires hc (Herdr Core), separate from the older herdr multiplexer.
 Terminals outlive kwt. Finished commands retain Core's history by default.
 Workspace commands use workspace.backend; tmux remains the default.`,
 		Example: `  kwt herdr run -w feature/auth --id dev "npm run dev"
   kwt herdr list --all --json
+  kwt herdr read t7 --lines 80
   kwt herdr attach dev
   kwt herdr attach --pattern t7
   kwt herdr kill dev
   kwt herdr rename t7 -- api`,
 	}
-	parent.AddCommand(newHerdrRunCommand(client), newHerdrListCommand(client), newHerdrAttachCommand(client), newHerdrKillCommand(client), newHerdrRenameCommand(client), newHerdrHelperCommand())
+	parent.AddCommand(newHerdrRunCommand(client), newHerdrListCommand(client), newHerdrReadCommand(client), newHerdrAttachCommand(client), newHerdrKillCommand(client), newHerdrRenameCommand(client), newHerdrHelperCommand())
 	return parent
+}
+
+func newHerdrReadCommand(client herdrClient) *cobra.Command {
+	var lines int
+	var asJSON bool
+	command := &cobra.Command{
+		Use: "read <address>", Short: "Read a managed standalone terminal screen", Args: cobra.ExactArgs(1),
+		RunE: withGracefulSignals(func(cmd *cobra.Command, args []string) error {
+			result, err := client.Read(commandContext(cmd), args[0], lines)
+			if err != nil {
+				return err
+			}
+			if !result.Complete {
+				warning := fmt.Sprintf("Warning: partial terminal read (%s)", escapeTerminalControls(result.How))
+				if result.Why != "" {
+					warning += ": " + escapeTerminalControls(result.Why)
+				}
+				if _, err := fmt.Fprintln(cmd.ErrOrStderr(), warning); err != nil {
+					return err
+				}
+			}
+			if asJSON {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+			}
+			text := escapeTerminalControls(result.Text)
+			if text != "" && !strings.HasSuffix(text, "\n") {
+				text += "\n"
+			}
+			_, err = io.WriteString(cmd.OutOrStdout(), text)
+			return err
+		}),
+	}
+	command.Flags().IntVar(&lines, "lines", 0, "History lines above the screen")
+	command.Flags().BoolVar(&asJSON, "json", false, "Output JSON with raw text")
+	return command
 }
 
 func newHerdrRunCommand(client herdrClient) *cobra.Command {

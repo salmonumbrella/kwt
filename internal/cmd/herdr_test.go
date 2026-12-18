@@ -28,6 +28,63 @@ type fakeHerdrClient struct {
 	renameID      string
 	err           error
 	watch         func(context.Context, bool, bool, func([]herdrcore.Terminal) error) error
+	readResult    *herdrcore.Read
+	readCalls     int
+	readLines     int
+}
+
+func (f *fakeHerdrClient) Read(_ context.Context, _ string, lines int) (*herdrcore.Read, error) {
+	f.readCalls++
+	f.readLines = lines
+	return f.readResult, f.err
+}
+
+func TestHerdrRead(t *testing.T) {
+	initCommandTestConfig(t, t.TempDir())
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		result     *herdrcore.Read
+		failure    error
+		out        string
+		wantStderr string
+		calls      int
+		wantLines  int
+		json       bool
+	}{
+		{name: "plain", args: []string{"read", "t7", "--lines", "80"}, result: &herdrcore.Read{Address: "t7", Text: "\x1b\rhi\n", How: "part\x1b", Why: "lost\r"}, out: `\x1b\x0dhi` + "\n", wantStderr: `Warning: partial terminal read (part\x1b): lost\x0d` + "\n", calls: 1, wantLines: 80},
+		{name: "no newline", args: []string{"read", "t7"}, result: &herdrcore.Read{Text: "failure", Complete: true}, out: "failure\n", calls: 1},
+		{name: "empty", args: []string{"read", "t7"}, result: &herdrcore.Read{Complete: true}, calls: 1},
+		{name: "partial without reason", args: []string{"read", "t7"}, result: &herdrcore.Read{How: "screen"}, wantStderr: "Warning: partial terminal read (screen)\n", calls: 1},
+		{name: "json", args: []string{"read", "t7", "--json"}, result: &herdrcore.Read{Address: "t7", Text: "\x1b\r", How: "screen", Complete: false, Why: "lost"}, out: `{"address":"t7","text":"\u001b\r","how":"screen","complete":false,"why":"lost"}`, wantStderr: "Warning: partial terminal read (screen): lost\n", calls: 1, json: true},
+		{name: "error", args: []string{"read", "t7"}, failure: errors.New("gone"), calls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeHerdrClient{readResult: tc.result, err: tc.failure}
+			cmd := newHerdrCommand(f)
+			var out, stderr bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&stderr)
+			cmd.SetContext(t.Context())
+			cmd.SilenceUsage = true
+			cmd.SilenceErrors = true
+			cmd.SetArgs(tc.args)
+			err := cmd.Execute()
+			if tc.failure != nil {
+				require.ErrorIs(t, err, tc.failure)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.calls, f.readCalls)
+			assert.Equal(t, tc.wantLines, f.readLines)
+			if tc.json {
+				assert.JSONEq(t, tc.out, out.String())
+			} else {
+				assert.Equal(t, tc.out, out.String())
+			}
+			assert.Equal(t, tc.wantStderr, stderr.String())
+		})
+	}
 }
 
 func (f *fakeHerdrClient) Run(ctx context.Context, opts herdrcore.RunOptions) (*herdrcore.Terminal, error) {
