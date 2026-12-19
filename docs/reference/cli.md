@@ -661,11 +661,11 @@ untracked file `docs` occupies a path that needs to become a directory.
     "branch": "main"
   },
   "ancestry": "fast_forward",
-  "source_changes": [{"path": "notes.txt", "worktree": "untracked"}],
+  "source_changes": [{ "path": "notes.txt", "worktree": "untracked" }],
   "target_collisions": [
-    {"path": "docs", "worktree": "untracked", "incoming_paths": ["docs/index.md"]}
+    { "path": "docs", "worktree": "untracked", "incoming_paths": ["docs/index.md"] }
   ],
-  "target_unrelated": [{"path": "scratch.txt", "worktree": "untracked"}],
+  "target_unrelated": [{ "path": "scratch.txt", "worktree": "untracked" }],
   "observed_at": "2026-12-17T10:24:11Z"
 }
 ```
