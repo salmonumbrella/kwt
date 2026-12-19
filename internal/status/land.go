@@ -22,13 +22,14 @@ import (
 
 // LandCheck is a snapshot of committed history and local edits, not a merge prediction.
 type LandCheck struct {
-	Source           LandWorktree    `json:"source"`
-	Target           LandWorktree    `json:"target"`
-	Ancestry         string          `json:"ancestry"`
-	SourceChanges    []FileChange    `json:"source_changes"`
-	TargetCollisions []LandCollision `json:"target_collisions"`
-	TargetUnrelated  []FileChange    `json:"target_unrelated"`
-	ObservedAt       time.Time       `json:"observed_at"`
+	Source              LandWorktree    `json:"source"`
+	Target              LandWorktree    `json:"target"`
+	Ancestry            string          `json:"ancestry"`
+	OperationInProgress string          `json:"operation_in_progress,omitempty"`
+	SourceChanges       []FileChange    `json:"source_changes"`
+	TargetCollisions    []LandCollision `json:"target_collisions"`
+	TargetUnrelated     []FileChange    `json:"target_unrelated"`
+	ObservedAt          time.Time       `json:"observed_at"`
 }
 
 type LandWorktree struct {
@@ -264,6 +265,7 @@ func inspectLand(ctx context.Context, source, target string, names []string,
 	result := LandCheck{
 		Source: src.LandWorktree, Target: dst.LandWorktree,
 		SourceChanges: pending.Files, Ancestry: ancestry,
+		OperationInProgress: dst.operationInProgress,
 	}
 	if err := result.classify(ctx, local.Files, incoming, ignoreCase); err != nil {
 		return LandCheck{}, err
@@ -284,7 +286,27 @@ func inspectLand(ctx context.Context, source, target string, names []string,
 type landObservation struct {
 	LandWorktree
 	worktree.WorktreeObservation
-	role string
+	role                string
+	operationInProgress string
+}
+
+func readLandOperationInProgress(g *git.Git) (string, error) {
+	for _, op := range []struct {
+		ref, name string
+	}{
+		{"MERGE_HEAD", "merge"},
+		{"CHERRY_PICK_HEAD", "cherry_pick"},
+		{"REVERT_HEAD", "revert"},
+	} {
+		_, err := landGit(g, "rev-parse", "--verify", "-q", op.ref)
+		if err == nil {
+			return op.name, nil
+		}
+		if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
+			return "", err
+		}
+	}
+	return "", nil
 }
 
 func observeLand(ctx context.Context, repo *worktree.Repository, path, role string, names []string) (landObservation, error) {
@@ -305,8 +327,19 @@ func observeLand(ctx context.Context, repo *worktree.Repository, path, role stri
 	if reg.GenerationStatus != worktree.GenerationValid && reg.GenerationStatus != worktree.GenerationMissing {
 		return landObservation{}, inspectionFailure(nil)
 	}
-	head, err := readLandHead(git.NewForInventory(ctx, path, names), path, role)
+	g := git.NewForInventory(ctx, path, names)
+	head, err := readLandHead(g, path, role)
 	head.CommonDir = reg.CommonDir
 	head.Generation = reg.Generation
-	return landObservation{head, reg, role}, err
+	if err != nil {
+		return landObservation{}, err
+	}
+	var op string
+	if role == "target" {
+		op, err = readLandOperationInProgress(g)
+		if err != nil {
+			return landObservation{}, err
+		}
+	}
+	return landObservation{LandWorktree: head, WorktreeObservation: reg, role: role, operationInProgress: op}, nil
 }

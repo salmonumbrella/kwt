@@ -674,6 +674,10 @@ untracked file `docs` occupies a path that needs to become a directory.
   `equal` means both commits match. With `source_contained`, the target
   already contains the source. With `diverged`, both sides have new commits
   and Git cannot fast-forward.
+- `operation_in_progress` is emitted (`"merge"`, `"cherry_pick"`, or `"revert"`)
+  when the target has an unfinished `MERGE_HEAD`, `CHERRY_PICK_HEAD`, or
+  `REVERT_HEAD` that blocks `git merge --ff-only`, even if there are no path
+  collisions.
 - `source_changes` lists edits outside the source commit. The target arrays
   use the same staged, working tree and untracked states as `kwt changes`.
   Ignored files are excluded.

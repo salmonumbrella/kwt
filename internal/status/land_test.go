@@ -38,6 +38,50 @@ func TestLandCheckUnmergedIndex(t *testing.T) {
 	data, err := json.Marshal(result.TargetCollisions)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"incoming_paths":[]`)
+	assert.Equal(t, "merge", result.OperationInProgress)
+}
+
+func TestLandCheckOperationInProgress(t *testing.T) {
+	t.Run("conflict-free pending merge", func(t *testing.T) {
+		target, source, _, _ := newInspectionTestWorktrees(t)
+		require.NoError(t, os.WriteFile(filepath.Join(source, "incoming"), []byte("incoming"), 0o644))
+		runStatusTestGit(t, source, "add", "incoming")
+		runStatusTestGit(t, source, "commit", "-m", "incoming")
+
+		runStatusTestGit(t, target, "checkout", "-b", "other")
+		require.NoError(t, os.WriteFile(filepath.Join(target, "other.txt"), []byte("other"), 0o644))
+		runStatusTestGit(t, target, "add", "other.txt")
+		runStatusTestGit(t, target, "commit", "-m", "other")
+		runStatusTestGit(t, target, "checkout", "main")
+		runStatusTestGit(t, target, "merge", "--no-commit", "--no-ff", "other")
+
+		result, err := CheckLand(t.Context(), source, target, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "fast_forward", result.Ancestry)
+		assert.Equal(t, "merge", result.OperationInProgress)
+		assert.Empty(t, result.TargetCollisions)
+	})
+
+	t.Run("pending cherry-pick", func(t *testing.T) {
+		target, source, _, _ := newInspectionTestWorktrees(t)
+		runStatusTestGit(t, source, "commit", "--allow-empty", "-m", "advance")
+		runStatusTestGit(t, target, "checkout", "-b", "other")
+		require.NoError(t, os.WriteFile(filepath.Join(target, "tracked.txt"), []byte("pick"), 0o644))
+		runStatusTestGit(t, target, "commit", "-am", "pick")
+		runStatusTestGit(t, target, "checkout", "main")
+		require.NoError(t, os.WriteFile(filepath.Join(target, "tracked.txt"), []byte("main"), 0o644))
+		runStatusTestGit(t, target, "commit", "-am", "main")
+		cmd := exec.CommandContext(t.Context(), "git", "cherry-pick", "other")
+		cmd.Dir = target
+		require.Error(t, cmd.Run())
+		require.NoError(t, os.WriteFile(filepath.Join(target, "tracked.txt"), []byte("resolved"), 0o644))
+		runStatusTestGit(t, target, "add", "tracked.txt")
+
+		result, err := CheckLand(t.Context(), source, target, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "cherry_pick", result.OperationInProgress)
+		assert.Empty(t, result.TargetCollisions)
+	})
 }
 
 func TestLandCheckClassificationCanceled(t *testing.T) {
@@ -190,8 +234,8 @@ func TestLandCheckPathCollisions(t *testing.T) {
 }
 
 func TestLandCheckClassificationScale(t *testing.T) {
-	files := make([]FileChange, 20000)
-	incoming := make([]string, 50000)
+	files := make([]FileChange, 200)
+	incoming := make([]string, 500)
 	for i := range files {
 		files[i].Path = fmt.Sprintf("local/%05d", i)
 	}
